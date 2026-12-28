@@ -1,0 +1,177 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi, afterEach } from 'vitest'
+import { createEventBus } from '../../events/event-bus'
+import { createProcessManager } from '../../process/process-manager'
+import { createWorkspaceRuntime } from '../../workspace/runtime'
+import { approve, deferred } from './common'
+import { openNativeProvider, type NativeProviderInput } from './index'
+
+// Deterministic test CLIs. No model, authentication or external process outside ProcessManager.
+const codex = String.raw`
+const emit = data => destination.write(JSON.stringify(data)+'\n')
+const threadId='thread'
+let n=0, turnId, started=false
+const event=(method,data,id)=>emit({id,method,params:{threadId,turnId,...data}})
+const finish=status=>event('turn/completed',{turn:{id:turnId,status}})
+require('node:readline').createInterface({input:source}).on('line',line=>{
+ const {method,params,id,result}=JSON.parse(line)
+ const reply=result=>emit({id,result})
+ switch(method){
+ case 'initialize':
+   return reply({userAgent:'teskra/0.180.0 (fixture)',codexHome:process.env.CODEX_HOME})
+ case 'thread/resume':
+ case 'thread/start':
+   return reply({thread:{id:threadId,status:{type:'idle'}},cwd:params.cwd,sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:params.approvalPolicy,approvalsReviewer:params.approvalsReviewer})
+ case 'turn/start':
+   turnId='turn'+(++n)
+   reply({turn:{id:turnId,status:'inProgress'}})
+   event('item/agentMessage/delta',{delta:'ignored',turnId:'stale'})
+   event('item/agentMessage/delta',{delta:'ok'})
+   const text=params.input[0].text
+   if(text==='exit')process.exit(1)
+   if(text==='wait'){
+     setTimeout(()=>{started=true;event('turn/started',{turn:{id:turnId}})},60)
+     return
+   }
+   if(text==='approve') {
+     event('item/fileChange/requestApproval',{turnId:'stale',reason:'invalid'},'bad')
+     return event('item/commandExecution/requestApproval',{command:'run-test'},'request')
+   }
+   return finish('completed')
+ case 'turn/steer':
+   if(!started||params.expectedTurnId!==turnId)process.exit(3)
+   return reply({turnId})
+ case 'turn/interrupt':
+   if(!started||params.turnId!==turnId)process.exit(4)
+   reply({})
+   return finish('interrupted')
+ case undefined:
+   if(id==='bad'&&result.decision!=='decline')process.exit(5)
+   if(id==='request')finish(result.decision==='accept'?'completed':'failed')
+ }
+})
+`
+const claude = String.raw`
+const emit=data=>destination.write(JSON.stringify(data)+'\n')
+let session_id,uuid
+const result=terminal_reason=>emit({type:'result',session_id,subtype:'success',is_error:false,user_message_uuid:uuid,terminal_reason})
+require('node:readline').createInterface({input:source}).on('line',line=>{
+ const m=JSON.parse(line)
+ if(m.type==='control_request'){
+   emit({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{claude_code_version:'2.1.358',commands:[],models:[],still_queued:[]}}})
+   if(m.request.subtype==='interrupt')result('aborted_streaming')
+ }
+ if(m.type==='user'){
+   uuid=m.uuid;session_id=m.session_id
+   emit({type:'command_lifecycle',command_uuid:uuid,state:'started',session_id})
+   emit({type:'stream_event',session_id,event:{type:'content_block_delta',delta:{type:'text_delta',text:'hello'}}})
+   emit({type:'assistant',session_id,message:{role:'assistant',content:[{type:'text',text:'hello'}]}})
+   if(m.message.content==='wait')return
+   if(m.message.content==='approve')return emit({type:'control_request',request_id:'request',request:{subtype:'can_use_tool',tool_name:'Edit',tool_use_id:'tool',input:{file_path:'a.txt'}}})
+   result('completed')
+ }
+ if(m.type==='control_response'){
+   if(m.response.request_id!=='request'||m.response.response.behavior!=='allow')process.exit(6)
+   result('completed')
+ }
+})
+`
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup()
+})
+// In network-isolated Linux sandboxes Node may classify a stdio socketpair
+// as an unknown handle. Use the actual file descriptors for the test CLI.
+const transport = `
+const fs=require('node:fs')
+const source=process.platform==='win32'?process.stdin:fs.createReadStream(null,{fd:0})
+const destination=process.platform==='win32'?process.stdout:fs.createWriteStream(null,{fd:1})
+`
+function setup(protocol: NativeProviderInput['protocol']) {
+  const cwd = mkdtempSync(join(tmpdir(), 'teskra-provider-'))
+  const r = createWorkspaceRuntime(
+    process.platform === 'win32' ? { kind: 'windows' } : { kind: 'wsl', distro: 'Ubuntu' },
+  )
+  if (!r.ok) throw new Error('No runtime')
+  const processes = createProcessManager({ events: createEventBus() })
+  cleanups.push(async () => {
+    await processes.disposeAll()
+    rmSync(cwd, { recursive: true, force: true })
+  })
+  return {
+    protocol,
+    processes,
+    runtime: r.data,
+    command: process.execPath,
+    cwd,
+    args: ['-e', transport + (protocol === 'codex' ? codex : claude), '--'],
+    env: { HOME: cwd, CLAUDE_CONFIG_DIR: cwd, CODEX_HOME: cwd },
+    onDisconnect: vi.fn(),
+    onApproval: vi.fn(async () => true),
+    onApprovalSettled: vi.fn(),
+    onDelta: vi.fn(),
+    onPid: vi.fn(),
+  } satisfies NativeProviderInput
+}
+
+describe.each(['codex', 'claude'] as const)('%s session over a ProcessManager pipe', (protocol) => {
+  it('reuses a single child, binds approvals, filters stale or duplicate output and separates interrupts from completion', async () => {
+    const input = setup(protocol)
+    const provider = await openNativeProvider(input)
+    const accepted = vi.fn()
+    expect(await provider.run('approve', accepted)).toBe('completed')
+    expect(input.onApproval).toHaveBeenCalledTimes(1)
+    expect(input.onApprovalSettled).toHaveBeenCalledWith('request', 'uncertain')
+    expect(await provider.run('next', accepted)).toBe('completed')
+    expect(input.onDelta.mock.calls).toEqual(
+      protocol === 'codex' ? [['ok'], ['ok']] : [['hello'], ['hello']],
+    )
+    expect(input.onPid).toHaveBeenCalledTimes(1)
+    const ready = deferred<void>()
+    const pending = provider.run('wait', () => ready.resolve())
+    await ready.promise
+    await expect(provider.run('no parallel input', accepted)).rejects.toThrow()
+    if (provider.canSteer) await provider.steer('urgent')
+    else await expect(provider.steer('urgent')).rejects.toThrow()
+    await provider.interrupt()
+    expect(await pending).toBe('interrupted')
+    expect(accepted).toHaveBeenCalledTimes(2)
+    await provider.close()
+    expect(input.onDisconnect).not.toHaveBeenCalled()
+    expect(input.processes.list()).toEqual([])
+  })
+})
+
+it('rejects a lost turn and never retries it on another process', async () => {
+  const input = setup('codex')
+  const provider = await openNativeProvider(input)
+  await expect(provider.run('exit', vi.fn())).rejects.toThrow()
+  await expect(provider.run('again', vi.fn())).rejects.toThrow()
+  expect(input.onDisconnect).toHaveBeenCalledTimes(1)
+  expect(input.onPid).toHaveBeenCalledTimes(1)
+})
+it('checks the returned identity before accepting a resume', async () => {
+  const input = setup('codex')
+  await expect(openNativeProvider({ ...input, providerSessionId: 'other' })).rejects.toThrow(
+    'session policy',
+  )
+  expect(input.processes.list()).toEqual([])
+})
+it('denies timed out and cancelled approvals', async () => {
+  const input = setup('claude')
+  input.onApproval.mockImplementation(() => new Promise(() => {}))
+  vi.useFakeTimers()
+  try {
+    const signal = new AbortController()
+    const result = approve(input, 'request', 'Edit', signal.signal)
+    await vi.advanceTimersByTimeAsync(120_001)
+    expect(await result).toBe(false)
+    const next = approve(input, 'second', 'Edit', signal.signal)
+    signal.abort()
+    expect(await next).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
