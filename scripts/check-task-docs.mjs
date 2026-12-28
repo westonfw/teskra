@@ -12,6 +12,7 @@
 //     Milestone 24 <-> docs/teskra-multi-account-subscription-implementation.md §59
 //     Milestone 25 <-> docs/teskra-run-observability-and-decisions-implementation.md §16
 //     Milestone 26 <-> docs/teskra-thread-first-interaction-implementation.md §14
+//     Milestone 27 <-> docs/teskra-v3-implementation.md §6
 //
 // Usage:
 //   npm run check:task-docs
@@ -60,6 +61,13 @@ export const TASK_DOC_PAIRS = [
     milestoneStart: /^# Milestone 26\b/,
     designStart: /^## 14\. 任务拆分/,
     designEnd: /^## 15\./,
+  },
+  {
+    label: 'Milestone 27 <-> design doc §6',
+    designDoc: join(repoRoot, 'docs/teskra-v3-implementation.md'),
+    milestoneStart: /^# Milestone 27\b/,
+    designStart: /^## 6\. 任务拆分/,
+    designEnd: /^## 7\./,
   },
 ]
 

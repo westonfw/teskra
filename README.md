@@ -6,6 +6,10 @@ Teskra 是一个 **Windows-first、Task-first、Agent-first** 的桌面端多 Ag
 
 ![Home Dashboard](docs/screenshots/home.png)
 
+## V3 调研与原型
+
+[Orca 架构对照](docs/orca-architecture-review.md) · [V3 实施方案](docs/teskra-v3-implementation.md) · [Milestone 27 任务](docs/teskra-tasks.md#milestone-27--原生会话与-web-工作台)
+
 ## 功能特性
 
 - **多 Agent 调度**：Agent Registry + 可插拔 Adapter（Codex / Claude Code 内置），统一启动、输入、取消、恢复；并发限制与 FIFO 队列
