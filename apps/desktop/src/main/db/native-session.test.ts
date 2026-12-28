@@ -270,3 +270,15 @@ it('denies expired or disconnected requests and ignores late approvals', async (
     service.dispose()
   }
 })
+
+it('restores only provider process reservations and drops them at hibernation', () => {
+  const host = createNativeSessionRepository(db)
+  host.create(create)
+  host.saveGuard(s, 1, JSON.stringify({ pid: 321, terminal: true, fingerprint: 'v' }))
+  expect(host.recordedProcesses()).toEqual([])
+  host.saveGuard(s, 1, JSON.stringify({ pid: 123, fingerprint: 'v' }))
+  host.recover()
+  expect(host.recordedProcesses()).toEqual([{ id: s, pid: 123 }])
+  host.saveGuard(s, 2, JSON.stringify({ fingerprint: 'v' }))
+  expect(host.recordedProcesses()).toEqual([])
+})

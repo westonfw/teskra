@@ -242,6 +242,17 @@ export function createNativeSessionRepository(db: Database.Database) {
       ensure(binding.get(id)?.identity === identity, 'Session identity mismatch.')
       checkResources(get(id))
     },
+    recordedProcesses() {
+      guardHost()
+      return db
+        .prepare<[], { id: string; pid: number }>(
+          `
+        SELECT id,json_extract(guard_json,'$.pid') AS pid FROM native_sessions
+        WHERE json_type(guard_json,'$.pid')='integer' AND json_extract(guard_json,'$.pid')>0
+        AND json_extract(guard_json,'$.terminal') IS NOT 1`,
+        )
+        .all()
+    },
     guard(id: string): string | null {
       const value = db
         .prepare<[string], string | null>('SELECT guard_json FROM native_sessions WHERE id=?')
