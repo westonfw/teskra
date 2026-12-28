@@ -139,7 +139,9 @@ test.describe('Account Profile continuation (TASK-115)', () => {
             accountProfileId: args.profileA,
             executionMode: 'orchestrated',
             prompt: 'TASK-115 E2E: exhaust the quota of account A',
-            environment: { TESKRA_FAKE_SCENARIO: 'rate-limit' },
+            // Use the relative fallback window. The fixed reset timestamp in
+            // rate-limit.json belongs to a historical classifier fixture.
+            environment: { TESKRA_FAKE_SCENARIO: 'rate-limit-no-reset' },
           })
           if (!run.ok) throw new Error(`agent.start failed: ${run.error.message}`)
           return { runId: args.runId, taskId: task.data.id, worktreeId: worktree.data.id }
