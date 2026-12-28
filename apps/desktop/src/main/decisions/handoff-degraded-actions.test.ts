@@ -1,4 +1,6 @@
 import Database from 'better-sqlite3'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -18,7 +20,9 @@ import {
  */
 
 const T0 = '2026-09-22T00:00:00.000Z'
-const RAW_PATH = 'C:\\Users\\u\\.teskra\\runs\\run-1\\handoff.json'
+// The collector preserves the file on the host, even for a remote workspace.
+const RAW_DIRECTORY = join(tmpdir(), 'teskra-handoff', 'runs', 'run-1')
+const RAW_PATH = join(RAW_DIRECTORY, 'handoff.json')
 
 let connection: Database.Database | undefined
 let decisions: DecisionService
@@ -84,7 +88,7 @@ describe('HandoffDegradedActions (TASK-130)', () => {
     expect(resolved.ok).toBe(true)
     await Promise.resolve()
 
-    expect(openPath).toHaveBeenCalledWith('C:\\Users\\u\\.teskra\\runs\\run-1')
+    expect(openPath).toHaveBeenCalledWith(RAW_DIRECTORY)
   })
 
   it('dismiss performs no action', async () => {
