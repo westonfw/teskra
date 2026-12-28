@@ -600,6 +600,33 @@ describe('agent step executor cancellation', () => {
     }
   }
 
+  it('observes a terminal transition in the gap between a running snapshot and subscription', async () => {
+    const { store, events, run, stepByNode } = setup(
+      define([{ id: 'impl', type: 'agent', agent: 'fake', runOn: 'always' }]),
+    )
+    const id = 'fast'
+    const engine = createWorkflowEngine({
+      runs: store,
+      events,
+      agentManager: {
+        start: async () => {
+          const data = fakeAgentRun(id)
+          events.emit('agent.cancelled', { runId: id })
+          return { ok: true, data }
+        },
+        get: () => ({ ok: true, data: { ...fakeAgentRun(id), status: 'cancelled' } }),
+        cancel: () => {
+          throw Error('already cancelled')
+        },
+      },
+    })
+    expect((await engine.start(run.id, CONTEXT)).ok).toBe(true)
+    expect(stepByNode('impl')).toMatchObject({
+      status: 'failed',
+      result: { agentRunId: id, cancelled: true },
+    })
+  })
+
   /**
    * Regression: a cancel arriving while AgentManager.start is still in
    * flight (e.g. agent detection) used to be dropped — the agent run

@@ -178,7 +178,8 @@ export interface WorkflowEngineDeps {
   readonly runs: WorkflowRunStore
   readonly events: EventBus<WorkbenchEvents>
   /** Enables the default `agent` executor; without it agent nodes fail. */
-  readonly agentManager?: Pick<AgentManager, 'start' | 'cancel'>
+  readonly agentManager?: Pick<AgentManager, 'start' | 'cancel'> &
+    Partial<Pick<AgentManager, 'get'>>
   /**
    * TASK-111 (§53.1/§54/§55): resolves the profile ALIASES on agent nodes
    * (`accountProfile` / `profile`) to machine-local Profile ids before launch,
@@ -356,7 +357,7 @@ function createConditionStepExecutor(): WorkflowStepExecutor {
 }
 
 function createAgentStepExecutor(deps: {
-  readonly agents: Pick<AgentManager, 'start' | 'cancel'>
+  readonly agents: NonNullable<WorkflowEngineDeps['agentManager']>
   readonly events: EventBus<WorkbenchEvents>
   readonly profileAliases?: Pick<ProfileAliasManager, 'resolveAgentNodeProfiles'> | undefined
 }): WorkflowStepExecutor {
@@ -418,6 +419,27 @@ function createAgentStepExecutor(deps: {
           return { outcome: 'failure', result: { error: started.error.message } }
         }
         const agentRunId = started.data.id
+        // A launch failure or fast exit may emit its only terminal event
+        // before start() resolves (including while capturing PID identity).
+        // Read through the microtask gap, then subscribe without yielding.
+        const snapshot = deps.agents.get?.(agentRunId)
+        const latest = snapshot?.ok && snapshot.data ? snapshot.data : started.data
+        switch (latest.status) {
+          case 'completed':
+            return {
+              outcome: latest.exitCode === 0 ? 'success' : 'failure',
+              result: { agentRunId, exitCode: latest.exitCode },
+            }
+          case 'failed':
+            return {
+              outcome: 'failure',
+              result: { agentRunId, error: latest.error?.message ?? 'Agent launch failed.' },
+            }
+          case 'cancelled':
+            return { outcome: 'failure', result: { agentRunId, cancelled: true } }
+          case 'interrupted':
+            return { outcome: 'failure', result: { agentRunId, interrupted: true } }
+        }
         agentRuns.set(step.id, agentRunId)
         return new Promise<StepCompletion>((resolve) => {
           const unsubscribeAll = (): void => {

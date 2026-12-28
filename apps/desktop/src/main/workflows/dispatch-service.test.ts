@@ -476,6 +476,54 @@ describe('DispatchService (TASK-059)', () => {
     expect(result.handoff).toMatchObject({ runId: start.runId, parseStatus: 'missing' })
   })
 
+  it('settles a launch failure emitted before AgentManager.start returns', async () => {
+    const fixture = await setup()
+    vi.mocked(fixture.adapters.codex.start).mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'UNKNOWN', message: 'Unable to start', retryable: false },
+    })
+    const result = requireOk(
+      await fixture.service.dispatch({
+        workspaceId: 'workspace-1',
+        taskId: 'task-1',
+        agent: 'codex',
+      }),
+    )
+    expect(result.run.status).toBe('failed')
+    expect(result.agentRun.status).toBe('failed')
+  })
+
+  it('settles and collects a handoff even if the process exits inside adapter.start', async () => {
+    const fixture = await setup()
+    vi.mocked(fixture.adapters.codex.start).mockImplementationOnce(async ({ runId }) => {
+      const files = requireOk(fixture.paths.runFiles(runId))
+      writeFileSync(
+        files.handoff,
+        JSON.stringify({ runId, type: 'implementation', summary: 'Early exit.' }),
+      )
+      finishRun(fixture, runId, 'codex')
+      return {
+        ok: true,
+        data: {
+          runId,
+          processId: 'codex:' + runId,
+          pid: 4242,
+          startedAt: '2026-09-10T00:00:01.000Z',
+        },
+      }
+    })
+    const result = requireOk(
+      await fixture.service.dispatch({
+        workspaceId: 'workspace-1',
+        taskId: 'task-1',
+        agent: 'codex',
+      }),
+    )
+    expect(result.run.status).toBe('completed')
+    expect(result.agentRun.status).toBe('completed')
+    expect(result.handoff).toMatchObject({ runId: result.agentRun.id, parseStatus: 'ok' })
+  })
+
   it('marks the WorkflowRun failed when the agent exits non-zero', async () => {
     const fixture = await setup()
 
