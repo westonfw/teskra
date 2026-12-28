@@ -5727,6 +5727,118 @@ CREATE INDEX idx_pending_decisions_workspace_open
 CREATE INDEX idx_pending_decisions_run ON pending_decisions(run_id);
 ```
 
+## 020_native_sessions.sql — 原生会话、投递与回放（TASK-148、149）
+
+单写宿主在启动事务递增全局 epoch，旧连接与旧宿主均不可继续写入。排队意图、操作收据、
+事件及单调序号同事务提交。交给进程前先写 sending，重启时未确认的投递标记 uncertain，
+等待人工核实。仅正常结束才允许自动取下一条。收据随会话保留，回放仅保留最近 1024 个事件，
+游标过期重新读取活动轮、待审批与排队快照。每次读取不超过 128 条事件，并限制消息正文总量。
+
+删除 Workspace 级联删除会话及从属记录。删除 Task 或 Run 保留会话和轮次历史。
+账号、Worktree ID 作为执行身份快照，不随配置或目录回收删除，会话创建和后续执行需核对工作区归属。
+identity 为宿主生成的非敏感身份标识，guard_json 保存工作区指纹和进程身份，
+均不存凭据，不下发给浏览器。每个原生轮次可关联独立 Run。
+
+```sql
+CREATE TABLE native_session_host (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  epoch INTEGER NOT NULL CHECK(epoch > 0)
+);
+INSERT INTO native_session_host(id, epoch) VALUES (1, 1);
+
+CREATE TABLE native_sessions (
+  id TEXT PRIMARY KEY NOT NULL,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  worktree_id TEXT NOT NULL,
+  agent_type TEXT NOT NULL,
+  account_profile_id TEXT,
+  identity TEXT NOT NULL,
+  guard_json TEXT,
+  provider_session_id TEXT,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('idle','working','paused','uncertain')),
+  seq INTEGER NOT NULL DEFAULT 0 CHECK(seq >= 0),
+  pending_request_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_native_sessions_workspace ON native_sessions(workspace_id, created_at DESC);
+CREATE UNIQUE INDEX idx_native_sessions_provider
+  ON native_sessions(agent_type, identity, provider_session_id) WHERE provider_session_id IS NOT NULL;
+
+CREATE TABLE native_turns (
+  id TEXT PRIMARY KEY NOT NULL,
+  session_id TEXT NOT NULL REFERENCES native_sessions(id) ON DELETE CASCADE,
+  run_id TEXT REFERENCES agent_runs(id) ON DELETE SET NULL,
+  status TEXT NOT NULL CHECK(status IN ('working','completed','interrupted','failed','uncertain')),
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE UNIQUE INDEX idx_native_turns_active ON native_turns(session_id) WHERE status = 'working';
+
+CREATE TABLE native_operations (
+  session_id TEXT NOT NULL REFERENCES native_sessions(id) ON DELETE CASCADE,
+  operation_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  turn_id TEXT REFERENCES native_turns(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK(status IN ('queued','sending','accepted','rejected','uncertain')),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(session_id, operation_id)
+);
+CREATE INDEX idx_native_operations_queue ON native_operations(session_id, status, seq);
+
+CREATE TABLE native_events (
+  session_id TEXT NOT NULL REFERENCES native_sessions(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL CHECK(seq > 0),
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  turn_id TEXT REFERENCES native_turns(id) ON DELETE CASCADE,
+  request_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(session_id, seq)
+);
+```
+
+## 021_native_approval.sql — 原生审批沿用统一收件箱（TASK-153）
+
+仅扩大 kind 的 CHECK 约束，重建时原样保留 019 的列、所有行、外键及部分唯一索引。
+原生审批与普通决议共享唯一开放项和同一决议流程，答复交付证据另存 native_operations。
+
+```sql
+ALTER TABLE pending_decisions RENAME TO pending_decisions_old;
+CREATE TABLE pending_decisions (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  kind             TEXT NOT NULL CHECK (kind IN (
+                     'shell_confirmation', 'agent_blocker', 'stalled_run',
+                     'merge_blocked', 'rate_limit', 'handoff_degraded', 'native_approval')),
+  status           TEXT NOT NULL CHECK (status IN ('open', 'resolved', 'expired', 'cancelled')),
+  severity         TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'blocking')),
+  run_id           TEXT REFERENCES agent_runs(id) ON DELETE SET NULL,
+  workflow_run_id  TEXT REFERENCES workflow_runs(id) ON DELETE SET NULL,
+  workflow_step_id TEXT REFERENCES workflow_steps(id) ON DELETE SET NULL,
+  worktree_id      TEXT REFERENCES worktrees(id) ON DELETE SET NULL,
+  dedupe_key       TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  detail_json      TEXT NOT NULL,
+  options_json     TEXT NOT NULL,
+  resolution_json  TEXT,
+  expires_at       TEXT,
+  created_at       TEXT NOT NULL,
+  resolved_at      TEXT
+);
+INSERT INTO pending_decisions SELECT * FROM pending_decisions_old;
+DROP TABLE pending_decisions_old;
+CREATE UNIQUE INDEX idx_pending_decisions_open_dedupe
+  ON pending_decisions(dedupe_key) WHERE status = 'open';
+CREATE INDEX idx_pending_decisions_workspace_open
+  ON pending_decisions(workspace_id, created_at DESC) WHERE status = 'open';
+CREATE INDEX idx_pending_decisions_run ON pending_decisions(run_id);
+```
+
 ## 外键与删除策略（全表汇总）
 
 原文有 4 处关联缺少显式 FK 与删除策略，此处补齐：

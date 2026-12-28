@@ -658,6 +658,113 @@ const SCHEMA: Record<string, TableSpec> = {
     ],
     indexes: [],
   },
+  native_session_host: {
+    source: '§139.1 migration 020 (TASK-148/149)',
+    columns: [
+      ['id', 'INTEGER', 0, null, 1],
+      ['epoch', 'INTEGER', 1, null, 0],
+    ],
+    foreignKeys: [],
+    indexes: [],
+  },
+  native_sessions: {
+    source: '§139.1 migration 020 (TASK-148/149)',
+    columns: [
+      ['id', 'TEXT', 1, null, 1],
+      ['workspace_id', 'TEXT', 1, null, 0],
+      ['task_id', 'TEXT', 0, null, 0],
+      ['worktree_id', 'TEXT', 1, null, 0],
+      ['agent_type', 'TEXT', 1, null, 0],
+      ['account_profile_id', 'TEXT', 0, null, 0],
+      ['identity', 'TEXT', 1, null, 0],
+      ['guard_json', 'TEXT', 0, null, 0],
+      ['provider_session_id', 'TEXT', 0, null, 0],
+      ['title', 'TEXT', 1, null, 0],
+      ['status', 'TEXT', 1, null, 0],
+      ['seq', 'INTEGER', 1, '0', 0],
+      ['pending_request_id', 'TEXT', 0, null, 0],
+      ['created_at', 'TEXT', 1, null, 0],
+    ],
+    foreignKeys: [
+      { from: 'task_id', table: 'tasks', to: 'id', onDelete: 'SET NULL' },
+      { from: 'workspace_id', table: 'workspaces', to: 'id', onDelete: 'CASCADE' },
+    ],
+    indexes: [
+      {
+        name: 'idx_native_sessions_provider',
+        unique: true,
+        partial: true,
+        columns: ['agent_type', 'identity', 'provider_session_id'],
+      },
+      {
+        name: 'idx_native_sessions_workspace',
+        unique: false,
+        partial: false,
+        columns: ['workspace_id', 'created_at'],
+      },
+    ],
+  },
+  native_turns: {
+    source: '§139.1 migration 020 (TASK-148/149)',
+    columns: [
+      ['id', 'TEXT', 1, null, 1],
+      ['session_id', 'TEXT', 1, null, 0],
+      ['run_id', 'TEXT', 0, null, 0],
+      ['status', 'TEXT', 1, null, 0],
+      ['started_at', 'TEXT', 1, null, 0],
+      ['finished_at', 'TEXT', 0, null, 0],
+    ],
+    foreignKeys: [
+      { from: 'run_id', table: 'agent_runs', to: 'id', onDelete: 'SET NULL' },
+      { from: 'session_id', table: 'native_sessions', to: 'id', onDelete: 'CASCADE' },
+    ],
+    indexes: [
+      { name: 'idx_native_turns_active', unique: true, partial: true, columns: ['session_id'] },
+    ],
+  },
+  native_operations: {
+    source: '§139.1 migration 020 (TASK-148/149)',
+    columns: [
+      ['session_id', 'TEXT', 1, null, 1],
+      ['operation_id', 'TEXT', 1, null, 2],
+      ['epoch', 'INTEGER', 1, null, 0],
+      ['seq', 'INTEGER', 1, null, 0],
+      ['kind', 'TEXT', 1, null, 0],
+      ['text', 'TEXT', 1, null, 0],
+      ['turn_id', 'TEXT', 0, null, 0],
+      ['status', 'TEXT', 1, null, 0],
+      ['created_at', 'TEXT', 1, null, 0],
+    ],
+    foreignKeys: [
+      { from: 'turn_id', table: 'native_turns', to: 'id', onDelete: 'CASCADE' },
+      { from: 'session_id', table: 'native_sessions', to: 'id', onDelete: 'CASCADE' },
+    ],
+    indexes: [
+      {
+        name: 'idx_native_operations_queue',
+        unique: false,
+        partial: false,
+        columns: ['session_id', 'status', 'seq'],
+      },
+    ],
+  },
+  native_events: {
+    source: '§139.1 migration 020 (TASK-148/149)',
+    columns: [
+      ['session_id', 'TEXT', 1, null, 1],
+      ['seq', 'INTEGER', 1, null, 2],
+      ['kind', 'TEXT', 1, null, 0],
+      ['text', 'TEXT', 1, null, 0],
+      ['turn_id', 'TEXT', 0, null, 0],
+      ['request_id', 'TEXT', 0, null, 0],
+      ['created_at', 'TEXT', 1, null, 0],
+    ],
+    foreignKeys: [
+      { from: 'turn_id', table: 'native_turns', to: 'id', onDelete: 'CASCADE' },
+      { from: 'session_id', table: 'native_sessions', to: 'id', onDelete: 'CASCADE' },
+    ],
+    indexes: [],
+  },
   pending_decisions: {
     source: '§139.1 lines 5695–5728 (migration 019, TASK-128)',
     columns: [

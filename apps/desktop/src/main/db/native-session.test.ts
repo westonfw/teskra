@@ -1,0 +1,204 @@
+import Database from 'better-sqlite3'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createSessionStore } from '../native/session-store'
+import { runMigrations } from './migrate'
+import { MIGRATIONS, migrateDatabase } from './migrations'
+
+let db: Database.Database
+const create = {
+  id: 's',
+  workspaceId: 'w',
+  worktreeId: 'wt',
+  taskId: 'task',
+  identity: 'host/home',
+  agentType: 'agent',
+  title: 'Session',
+}
+const s = create.id
+const at = '2026-12-28T00:00:00.000Z'
+
+beforeEach(() => {
+  db = new Database(':memory:')
+  db.pragma('foreign_keys=ON')
+  expect(
+    runMigrations(
+      db,
+      MIGRATIONS.filter((x) => x.version <= 19),
+    ).ok,
+  ).toBe(true)
+  db.exec(`
+    INSERT INTO workspaces(id,name,runtime_kind,path,created_at,updated_at)
+      VALUES ('w','a','windows','/a','${at}','${at}'),('other','b','windows','/b','${at}','${at}');
+    INSERT INTO tasks(id,workspace_id,title,status,created_at,updated_at)
+      VALUES ('task','w','Task','ready','${at}','${at}'),('foreign','other','Other','ready','${at}','${at}');
+    INSERT INTO worktrees(id,workspace_id,branch,base_branch,path,state,isolation,created_at,updated_at)
+      VALUES ('wt','w','branch','main','/wt','dirty','worktree','${at}','${at}');
+    INSERT INTO agent_runs(id,task_id,workspace_id,worktree_id,agent_type,status,execution_mode,prompt,run_dir,created_at,updated_at)
+      VALUES ('run','task','w','wt','agent','completed','orchestrated','old prompt','runs/run','${at}','${at}');
+    INSERT INTO pending_decisions(id,workspace_id,kind,status,severity,dedupe_key,title,detail_json,options_json,created_at)
+      VALUES ('old','w','stalled_run','open','warning','key','old','{}','[]','${at}');
+  `)
+  expect(migrateDatabase(db).ok).toBe(true)
+})
+afterEach(() => db.close())
+
+function start() {
+  const host = createSessionStore(db)
+  host.create(create)
+  host.enqueue(s, 1, 'first', 'hello')
+  const claim = host.claim(s, 1)
+  if (!claim) throw Error('Expected a turn')
+  return { host, turn: claim.turnId }
+}
+
+describe('native session journal', () => {
+  it('upgrades existing rows without rewriting their execution history or approval uniqueness', () => {
+    expect(db.prepare('SELECT prompt FROM agent_runs').get()).toEqual({ prompt: 'old prompt' })
+    expect(db.prepare('SELECT title FROM tasks WHERE id=?').get('task')).toEqual({ title: 'Task' })
+    expect(db.prepare('SELECT title FROM pending_decisions').get()).toEqual({ title: 'old' })
+    const approval =
+      db.prepare(`INSERT INTO pending_decisions(id,workspace_id,kind,status,severity,dedupe_key,title,detail_json,options_json,created_at)
+      VALUES ('new','w','native_approval','open','warning',?,'new','{}','[]',?)`)
+    expect(() => approval.run('key', at)).toThrow(/UNIQUE/u)
+    approval.run('new', at)
+    const { host, turn } = start()
+    host.associateRun(s, 1, turn, 'run')
+    db.exec("DELETE FROM tasks WHERE id='task'; DELETE FROM agent_runs WHERE id='run'")
+    expect(host.get(s).taskId).toBeUndefined()
+    expect(db.prepare('SELECT run_id FROM native_turns').get()).toEqual({ run_id: null })
+    db.exec("DELETE FROM workspaces WHERE id='w'")
+    for (const table of [
+      'native_sessions',
+      'native_turns',
+      'native_operations',
+      'native_events',
+      'pending_decisions',
+    ])
+      expect(
+        db
+          .prepare('SELECT count(*) FROM ' + table)
+          .pluck()
+          .get(),
+      ).toBe(0)
+    expect(db.pragma('foreign_key_check')).toEqual([])
+  })
+  it('checks workspace, account, host and provider identity before reuse', () => {
+    const { host, turn } = start()
+    expect(() => host.create({ ...create, id: 'a', taskId: 'foreign' })).toThrow(/Task/u)
+    expect(() => host.create({ ...create, id: 'b', workspaceId: 'other' })).toThrow(/Worktree/u)
+    expect(() => host.create({ ...create, id: 'c', accountProfileId: 'missing' })).toThrow(
+      /Account/u,
+    )
+    expect(() => host.verify(s, 'new-home')).toThrow(/identity/u)
+    host.verify(s, create.identity)
+    expect(host.guard(s)).toBeNull()
+    host.saveGuard(s, 1, '{"pid":"fake"}')
+    expect(() => host.saveGuard(s, 1, 'broken')).toThrow()
+    expect(host.guard(s)).toBe('{"pid":"fake"}')
+    expect(host.get(s)).not.toHaveProperty('identity')
+    expect(host.get(s)).not.toHaveProperty('guard')
+    host.accept(s, 1, turn, 'thread')
+    expect(() => host.accept(s, 1, turn, 'different')).toThrow(/mismatch/u)
+    host.create({ ...create, id: 's2' })
+    host.enqueue('s2', 1, 'id', 'other')
+    const t = host.claim('s2', 1)
+    if (!t) throw Error('Expected a turn')
+    expect(() => host.accept('s2', 1, t.turnId, 'thread')).toThrow(/UNIQUE/u)
+    expect(host.list('other')).toEqual([])
+    db.exec("UPDATE worktrees SET state='discarded' WHERE id='wt'")
+    expect(() => host.verify(s, create.identity)).toThrow(/Worktree/u)
+  })
+  it('commits only one intent for two clients and validates late receipts against the original turn', () => {
+    const { host, turn } = start()
+    const second = createSessionStore(db)
+    second.enqueue(s, 1, 'first', 'hello')
+    expect(() => host.enqueue(s, 1, 'first', 'changed')).toThrow(/payload/u)
+    expect(second.claim(s, 1)).toBeNull()
+    host.accept(s, 1, turn, 'provider')
+    expect(host.reserve(s, 1, turn, 'steer', 'steer', 'detail')).toBe(true)
+    expect(second.reserve(s, 1, turn, 'steer', 'steer', 'detail')).toBe(false)
+    expect(() => second.reserve(s, 1, turn, 'steer', 'interrupt', 'detail')).toThrow(/payload/u)
+    host.append(s, 1, turn, 'approval', 'Ask', 'request')
+    expect(() => host.append(s, 1, turn, 'answered', 'yes', 'late')).toThrow()
+    host.append(s, 1, turn, 'answered', 'yes', 'request')
+    host.enqueue(s, 1, 'second', 'second')
+    second.enqueue(s, 1, 'third', 'third')
+    host.finish(s, 1, turn, 'completed', 'done')
+    const next = second.claim(s, 1)
+    expect(next?.text).toBe('second')
+    host.settle(s, 1, turn, 'steer', 'accepted', 'detail')
+    expect(host.get(s).turnId).toBe(next?.turnId)
+    expect(() => host.finish(s, 1, turn, 'failed', 'late')).toThrow()
+    expect(host.read(s, 0).queuedMessages).toEqual([{ operationId: 'third', text: 'third' }])
+  })
+  it('rolls back the sequence and event if the operation write fails', () => {
+    const host = createSessionStore(db)
+    host.create(create)
+    db.exec(
+      `CREATE TRIGGER fail BEFORE INSERT ON native_operations BEGIN SELECT RAISE(ABORT,'fail'); END`,
+    )
+    expect(() => host.enqueue(s, 1, 'try', 'message')).toThrow()
+    expect(host.read(s, 0)).toMatchObject({ events: [], queuedMessages: [], nextSeq: 0 })
+  })
+  it('fences former hosts after a crash and never retries a possibly delivered operation', () => {
+    const { host, turn } = start()
+    host.enqueue(s, 1, 'second', 'queued')
+    host.append(s, 1, turn, 'approval', 'approve?', 'old')
+    const next = createSessionStore(db)
+    next.recover()
+    expect(next.read(s, 0)).toMatchObject({
+      session: { status: 'uncertain', epoch: 2, turnId: null, queued: 1 },
+      pendingRequestId: null,
+    })
+    expect(
+      db.prepare("SELECT status FROM native_operations WHERE operation_id='first'").pluck().get(),
+    ).toBe('uncertain')
+    expect(() => host.enqueue(s, 2, 'late', 'oops')).toThrow(/ownership/u)
+    expect(() => host.recover()).toThrow(/ownership/u)
+    expect(() => next.append(s, 1, turn, 'answered', 'yes', 'old')).toThrow(/epoch/u)
+    expect(next.claim(s, 2)).toBeNull()
+    next.enqueue(s, 2, 'first', 'hello')
+    next.resume(s, 2)
+    expect(next.claim(s, 2)?.text).toBe('queued')
+    expect(next.get(s).queued).toBe(0)
+  })
+  it('retains a pre-send queued intent across restart and pauses on interrupt', () => {
+    const host = createSessionStore(db)
+    host.create(create)
+    host.enqueue(s, 1, 'original', 'one')
+    host.recover()
+    const claimed = host.claim(s, 2)
+    if (!claimed) throw Error('Expected a turn')
+    host.accept(s, 2, claimed.turnId, 'provider')
+    host.enqueue(s, 2, 'next', 'two')
+    host.finish(s, 2, claimed.turnId, 'interrupted', 'stopped')
+    expect(host.get(s).status).toBe('paused')
+    expect(host.claim(s, 2)).toBeNull()
+    host.resume(s, 2)
+    expect(host.claim(s, 2)?.text).toBe('two')
+  })
+  it('bounds the queue, pages replay and preserves snapshot and dedupe information after compaction', () => {
+    const { host, turn } = start()
+    host.append(s, 1, turn, 'approval', 'question', 'approval')
+    for (let i = 0; i < 64; i++) host.enqueue(s, 1, 'op' + String(i), 'queued')
+    expect(() => host.enqueue(s, 1, 'full', 'queued')).toThrow(/full/u)
+    for (let i = 0; i < 1030; i++) host.append(s, 1, turn, 'delta', 'a')
+    const page = host.read(s, 0)
+    expect(page).toMatchObject({
+      reset: true,
+      hasMore: true,
+      pendingRequestId: 'approval',
+      session: { turnId: turn, queued: 64 },
+    })
+    expect(page.queuedMessages).toHaveLength(64)
+    expect(page.events).toHaveLength(128)
+    expect(host.read(s, page.nextSeq).events[0]?.seq).toBe(page.nextSeq + 1)
+    host.enqueue(s, 1, 'first', 'hello')
+    expect(host.get(s).seq).toBe(page.session.seq)
+    const text = 'a'.repeat(65535) + '😀' + 'x'.repeat(65536) + '好'.repeat(220000)
+    host.append(s, 1, turn, 'delta', text)
+    const p = host.read(s, page.session.seq)
+    expect(p.hasMore).toBe(true)
+    expect([...p.events, ...host.read(s, p.nextSeq).events].map((e) => e.text).join('')).toBe(text)
+  })
+})

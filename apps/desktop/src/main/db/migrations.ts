@@ -22,6 +22,8 @@ import { normalizeExternalConfigHomes } from './migrations/016_external_config_h
 import agentRunQueueAndRetrySql from './migrations/017_agent_run_queue_and_retry.sql?raw'
 import agentRunUsageSql from './migrations/018_agent_run_usage.sql?raw'
 import pendingDecisionsSql from './migrations/019_pending_decisions.sql?raw'
+import nativeSessionsSql from './migrations/020_native_sessions.sql?raw'
+import nativeApprovalSql from './migrations/021_native_approval.sql?raw'
 
 /**
  * The canonical migration chain (TASK-006). The .sql files under
@@ -77,6 +79,8 @@ export const MIGRATIONS: readonly Migration[] = [
   // applies migrations per-version (not by MAX), so 018 backfills on databases
   // that already ran 019.
   { version: 19, name: '019_pending_decisions', sql: pendingDecisionsSql },
+  { version: 20, name: '020_native_sessions', sql: nativeSessionsSql },
+  { version: 21, name: '021_native_approval', sql: nativeApprovalSql },
 ]
 
 /** Brings the database schema up to the latest known version. */
