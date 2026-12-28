@@ -172,5 +172,6 @@
 ## 7. 验证顺序
 
 - [Codex App Server 离线实验](v3-codex-probe.md) 包含可复验命令和实测的拒绝路径。
+- [Claude Agent SDK 离线实验](v3-claude-probe.md) 分列 CLI 的本地命令与内存模拟的审批。
 
 先执行 `npm run check:task-docs` 核对任务集合。每个探针和浏览器实验各自记录环境、成功证据和未覆盖项。真实账号验证在独立测试仓库中进行，同一操作记录实际投递次数和回放结果。不得把模拟运行、Linux 实测或 SDK 初始化计为 Windows 实机、真实模型或订阅授权验收。
