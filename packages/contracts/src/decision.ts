@@ -17,6 +17,7 @@ import { ipcIdSchema, ipcTextSchema } from './limits'
 
 export const DECISION_KINDS = [
   'shell_confirmation',
+  'native_approval',
   'agent_blocker',
   'stalled_run',
   'merge_blocked',
@@ -93,6 +94,14 @@ export const handoffDegradedDecisionDetailSchema = z.strictObject({
 })
 export const decisionDetailSchema = z.discriminatedUnion('kind', [
   shellConfirmationDecisionDetailSchema,
+  z.strictObject({
+    kind: z.literal('native_approval'),
+    sessionId: ipcIdSchema,
+    turnId: ipcIdSchema,
+    epoch: z.int().positive(),
+    requestId: ipcIdSchema,
+    text: ipcTextSchema,
+  }),
   agentBlockerDecisionDetailSchema,
   stalledRunDecisionDetailSchema,
   mergeBlockedDecisionDetailSchema,

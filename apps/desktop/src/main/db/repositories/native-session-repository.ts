@@ -367,12 +367,27 @@ export function createNativeSessionRepository(db: Database.Database) {
         closeTurn(id, turnId, status, text)
       })
     },
-    resume(id: string, epoch: number) {
+    pause(id: string, epoch: number, message: string) {
       mutate(id, epoch, (s) => {
+        ensure(s.status === 'idle', 'Session is busy.')
+        db.prepare("UPDATE native_sessions SET status='paused' WHERE id=?").run(id)
+        emit(id, null, 'failed', message)
+      })
+    },
+    resume(id: string, epoch: number, operationId?: string, fingerprint?: string) {
+      mutate(id, epoch, (s) => {
+        if (operationId && seen(id, operationId, 'resume', '')) return
         ensure(s.status === 'paused' || s.status === 'uncertain', 'Session is not paused.')
         checkResources(s)
         db.prepare("UPDATE native_sessions SET status='idle' WHERE id=?").run(id)
-        emit(id, null, 'resumed', '恢复队列，不重发上一轮。')
+        if (fingerprint)
+          db.prepare('UPDATE native_sessions SET guard_json=? WHERE id=?').run(
+            JSON.stringify({ fingerprint }),
+            id,
+          )
+        const seq = emit(id, null, 'resumed', '恢复队列，不重发上一轮。')
+        if (operationId)
+          record.run(id, operationId, epoch, seq, 'resume', '', null, 'accepted', nowIso())
       })
     },
     reserve(

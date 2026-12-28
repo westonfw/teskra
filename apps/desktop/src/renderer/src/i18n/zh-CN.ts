@@ -654,6 +654,7 @@ export const zhCN: Record<TranslationKey, string> = {
   'inbox.severity.warning': '警告',
   'inbox.severity.info': '提示',
   'inbox.kind.shell_confirmation': 'Shell 确认',
+  'inbox.kind.native_approval': '原生工具审批',
   'inbox.kind.agent_blocker': 'Agent 阻塞',
   'inbox.kind.stalled_run': '运行停滞',
   'inbox.kind.merge_blocked': '合并受阻',

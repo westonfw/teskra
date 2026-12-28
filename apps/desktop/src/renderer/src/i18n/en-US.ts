@@ -700,6 +700,7 @@ export const enUS = {
   'inbox.severity.warning': 'Warning',
   'inbox.severity.info': 'Info',
   'inbox.kind.shell_confirmation': 'Shell confirmation',
+  'inbox.kind.native_approval': 'Native tool approval',
   'inbox.kind.agent_blocker': 'Agent blocker',
   'inbox.kind.stalled_run': 'Stalled run',
   'inbox.kind.merge_blocked': 'Merge blocked',

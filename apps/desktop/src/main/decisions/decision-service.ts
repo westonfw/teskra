@@ -56,6 +56,7 @@ import type {
  */
 export const DECISION_TIMEOUT_DEFAULT_OPTIONS: Readonly<Record<DecisionKind, string>> = {
   shell_confirmation: 'reject',
+  native_approval: 'deny',
   agent_blocker: 'acknowledge',
   stalled_run: 'keep_waiting',
   merge_blocked: 'cancel',
@@ -358,11 +359,13 @@ export function createDecisionService(deps: DecisionServiceDeps): DecisionServic
 
     reconcileOnStartup(now = nowIso()) {
       const open = deps.decisions.listOpenByKind('shell_confirmation')
+      const native = deps.decisions.listOpenByKind('native_approval')
+      if (!native.ok) return native
       if (!open.ok) {
         return open
       }
       const expired: PendingDecision[] = []
-      for (const decision of open.data) {
+      for (const decision of [...open.data, ...native.data]) {
         const resolution: DecisionResolution = {
           optionId: timeoutDefaultOption(decision),
           decidedBy: 'system',
@@ -384,7 +387,7 @@ export function createDecisionService(deps: DecisionServiceDeps): DecisionServic
             dedupeKey: closed.data.dedupeKey,
             title: closed.data.title,
           },
-          'Open shell confirmation expired by startup reconciliation.',
+          'Open confirmation expired by startup reconciliation.',
         )
         emitResolved(closed.data, false)
       }

@@ -1,6 +1,11 @@
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSessionStore } from '../native/session-store'
+import { createNativeSessionRepository } from './repositories/native-session-repository'
+import { turnApprovals } from '../native/approvals'
+import { createDecisionRepository } from '../decisions/decision-repository'
+import { createDecisionService } from '../decisions/decision-service'
+import { createEventBus } from '../events/event-bus'
 import { runMigrations } from './migrate'
 import { MIGRATIONS, migrateDatabase } from './migrations'
 
@@ -201,4 +206,67 @@ describe('native session journal', () => {
     expect(p.hasMore).toBe(true)
     expect([...p.events, ...host.read(s, p.nextSeq).events].map((e) => e.text).join('')).toBe(text)
   })
+})
+
+it('preserves a queued message on environment changes and deduplicates explicit recovery', () => {
+  const host = createNativeSessionRepository(db)
+  host.create(create)
+  host.enqueue(s, 1, 'send', 'pending')
+  host.pause(s, 1, 'changed')
+  expect(host.claim(s, 1)).toBeNull()
+  host.resume(s, 1, 'once', 'verified')
+  host.resume(s, 1, 'once', 'stale')
+  expect(host.guard(s)).toEqual(JSON.stringify({ fingerprint: 'verified' }))
+  expect(host.claim(s, 1)?.text).toBe('pending')
+  expect(() => host.resume(s, 1, 'send')).toThrow()
+})
+
+function inbox() {
+  const { host, turn } = start()
+  const service = createDecisionService({
+    decisions: createDecisionRepository(db),
+    events: createEventBus(),
+  })
+  const bridge = turnApprovals(service, host, host.get(s), turn, () => {})
+  return { bridge, service, host, turn }
+}
+
+it('routes only one decision per request and records the provider receipt separately', async () => {
+  const { bridge, service, host, turn } = inbox()
+  try {
+    const answer = bridge.ask({ id: 'tool', text: 'Confirm?' })
+    expect(await bridge.ask({ id: 'other', text: 'stale' })).toBe(false)
+    expect(() => bridge.reply('other', true, 'wrong')).toThrow()
+    bridge.reply('tool', true, 'one')
+    bridge.reply('tool', true, 'one')
+    expect(() => bridge.reply('tool', false, 'two')).toThrow()
+    expect(await answer).toBe(true)
+    expect(host.read(s, 0).pendingRequestId).toBeNull()
+    bridge.settled('tool', 'uncertain')
+    const events = host.read(s, 0).events
+    expect(events.filter((e) => e.kind === 'answered')).toHaveLength(1)
+    expect(events.at(-1)?.kind).toBe('approval_delivery_uncertain')
+    expect(host.get(s).turnId).toBe(turn)
+    expect(db.prepare('SELECT count(*) FROM agent_runs').pluck().get()).toBe(1)
+  } finally {
+    bridge.dispose()
+    service.dispose()
+  }
+})
+
+it('denies expired or disconnected requests and ignores late approvals', async () => {
+  const { bridge, service, host } = inbox()
+  try {
+    const answer = bridge.ask({ id: 'x', text: 'timeout' })
+    service.expire('2099-01-01T00:00:00.000Z')
+    expect(await answer).toBe(false)
+    const next = bridge.ask({ id: 'y', text: 'other' })
+    expect(() => bridge.reply('x', true, 'late')).toThrow()
+    bridge.cancel()
+    expect(await next).toBe(false)
+    expect(host.read(s, 0).pendingRequestId).toBeNull()
+  } finally {
+    bridge.dispose()
+    service.dispose()
+  }
 })

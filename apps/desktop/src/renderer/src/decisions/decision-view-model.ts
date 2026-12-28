@@ -80,6 +80,7 @@ export function decisionDetailLines(decision: PendingDecision, t: Translate): De
         { text: detail.command, code: true },
         { text: t('inbox.detail.cwd', { cwd: detail.cwd }) },
       ]
+    case 'native_approval':
     case 'agent_blocker':
       return [{ text: detail.text }]
     case 'stalled_run':
