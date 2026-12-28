@@ -5,6 +5,7 @@ import { requireWeb, unwrap } from '../web/common'
 
 type Pending = {
   decisionId: string
+  deadline: number
   requestId: string
   resolve: (accepted: boolean) => void
   timer: NodeJS.Timeout
@@ -99,7 +100,13 @@ export function turnApprovals(
         throw error
       }
       return new Promise((resolve) => {
-        current = { decisionId: decision.id, requestId, resolve, timer: setTimeout(cancel, 60000) }
+        current = {
+          decisionId: decision.id,
+          requestId,
+          resolve,
+          deadline: decision.expiresAt ? Date.parse(decision.expiresAt) : Date.now() + 60000,
+          timer: setTimeout(cancel, 60000),
+        }
         wake()
       })
     },
@@ -116,17 +123,23 @@ export function turnApprovals(
       )
         return
       try {
+        if (current && Date.now() >= current.deadline) cancel()
         requireWeb(current && current.requestId === requestId, '审批已失效。')
         deliveries.set(requestId, operationId)
         unwrap(service.resolve(current.decisionId, allow ? 'allow' : 'deny', 'user'))
       } catch (error) {
+        if (deliveries.get(requestId) === operationId) deliveries.delete(requestId)
         store.settle(id, epoch, turn, operationId, 'rejected', '审批已失效。')
         throw error
       }
     },
     settled(requestId: string, status: 'accepted' | 'rejected' | 'uncertain') {
       const op = deliveries.get(requestId)
-      if (!op) return
+      if (!op) {
+        // The provider withdrew a request before the user could answer it.
+        if (current?.requestId === requestId) cancel()
+        return
+      }
       store.settle(
         id,
         epoch,

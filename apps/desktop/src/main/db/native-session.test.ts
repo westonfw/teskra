@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSessionStore } from '../native/session-store'
 import { createNativeSessionRepository } from './repositories/native-session-repository'
 import { turnApprovals } from '../native/approvals'
@@ -281,4 +281,25 @@ it('restores only provider process reservations and drops them at hibernation', 
   expect(host.recordedProcesses()).toEqual([{ id: s, pid: 123 }])
   host.saveGuard(s, 2, JSON.stringify({ fingerprint: 'v' }))
   expect(host.recordedProcesses()).toEqual([])
+})
+
+it('closes withdrawn approvals immediately and checks deadlines even if timers are delayed', async () => {
+  vi.useFakeTimers()
+  const { bridge, service, host } = inbox()
+  try {
+    const first = bridge.ask({ id: 'first', text: 'withdrawn' })
+    bridge.settled('first', 'rejected')
+    expect(await first).toBe(false)
+    const second = bridge.ask({ id: 'second', text: 'active' })
+    bridge.settled('first', 'rejected')
+    expect(host.read(s, 0).pendingRequestId).toBe('second')
+    vi.setSystemTime(Date.now() + 61000)
+    expect(() => bridge.reply('second', true, 'too-late')).toThrow()
+    expect(await second).toBe(false)
+    expect(host.read(s, 0).pendingRequestId).toBeNull()
+  } finally {
+    bridge.dispose()
+    service.dispose()
+    vi.useRealTimers()
+  }
 })
