@@ -221,7 +221,11 @@ export default tseslint.config(
   {
     // Per-authority overrides: each may import its own backend, while the
     // other backend remains prohibited.
-    files: ['apps/desktop/src/main/process/command-runner.ts'],
+    // managed-pipe is ProcessManager's transport for duplex CLI protocols.
+    files: [
+      'apps/desktop/src/main/process/command-runner.ts',
+      'apps/desktop/src/main/process/managed-pipe.ts',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',

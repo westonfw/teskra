@@ -8,6 +8,7 @@ import type { IpcResult, PublicAppError, WorkbenchEvents } from '@teskra/contrac
 import type { EventBus } from '../events/event-bus'
 import { type InternalAppError, toPublicError } from '../errors'
 import { getLogger } from '../logger'
+import { ManagedPipe, type PipeRequest } from './managed-pipe'
 import {
   resolveSpawnEnv,
   type ShellExecutionContext,
@@ -103,6 +104,7 @@ export interface ProcessDisposeSummary {
 }
 
 export interface ProcessManager {
+  startPipe(request: PipeRequest): IpcResult<ManagedPipe>
   start(request: ProcessStartRequest): IpcResult<ManagedProcess>
   write(processId: string, data: string): IpcResult<void>
   resize(processId: string, cols: number, rows: number): IpcResult<void>
@@ -206,6 +208,7 @@ function toPtyContext(request: ProcessStartRequest): ShellExecutionContext {
  */
 export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
   const active = new Map<string, ActiveProcess>()
+  const pipes = new Map<string, ManagedPipe>()
   const spawn = deps.spawn ?? spawnPty
   const hostPlatform = deps.hostPlatform ?? process.platform
   const shimIO = deps.shimIO ?? createNodeShimIO()
@@ -241,6 +244,32 @@ export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
   }
 
   const manager: ProcessManager = {
+    startPipe(request) {
+      if (!request.id.trim() || !request.command.trim() || manager.get(request.id)) {
+        return fail({
+          code: 'VALIDATION_FAILED',
+          message: 'Missing command or invalid process ID.',
+          retryable: false,
+        })
+      }
+      const status = request.runtime.validate()
+      if (!status.ok) return status
+      try {
+        const pipe = new ManagedPipe(request, hostPlatform === 'win32', shimIO, now)
+        pipes.set(request.id, pipe)
+        void pipe.exited.then(() => {
+          if (pipes.get(request.id) === pipe) pipes.delete(request.id)
+        })
+        return { ok: true, data: pipe }
+      } catch (cause) {
+        return fail({
+          code: 'UNKNOWN',
+          message: 'Failed to launch native session.',
+          retryable: false,
+          cause,
+        })
+      }
+    },
     start(request) {
       if (request.id.trim().length === 0 || request.command.trim().length === 0) {
         return fail({
@@ -250,7 +279,7 @@ export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
           detail: `id=${JSON.stringify(request.id)} command=${JSON.stringify(request.command)}`,
         })
       }
-      if (active.has(request.id)) {
+      if (manager.get(request.id)) {
         return fail({
           code: 'VALIDATION_FAILED',
           message: `Process id "${request.id}" is already active.`,
@@ -456,6 +485,23 @@ export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
           detail: `kill policy: ${JSON.stringify(policy)}`,
         })
       }
+      const pipe = pipes.get(processId)
+      if (pipe) {
+        pipe.stdin.end()
+        let exit = await waitWithin(pipe.exited, policy.interruptTimeoutMs)
+        if (exit) return { ok: true, data: { exit, stage: 'interrupt' } }
+        pipe.kill('SIGTERM')
+        exit = await waitWithin(pipe.exited, policy.terminateTimeoutMs)
+        if (exit) return { ok: true, data: { exit, stage: 'terminate' } }
+        pipe.kill('SIGKILL')
+        exit = await waitWithin(pipe.exited, policy.forceKillTimeoutMs)
+        if (exit) return { ok: true, data: { exit, stage: 'kill' } }
+        return fail({
+          code: 'COMMAND_TIMEOUT',
+          message: 'The native session did not exit.',
+          retryable: true,
+        })
+      }
       const entry = getActive(processId)
       if (!entry.ok) {
         return entry
@@ -498,14 +544,14 @@ export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
     },
 
     get(processId) {
-      return active.get(processId)?.info
+      return active.get(processId)?.info ?? pipes.get(processId)?.info
     },
 
     async disposeAll(policy = DEFAULT_KILL_POLICY) {
       const stopped: ProcessStopResult[] = []
       const failed: { id: string; error: PublicAppError }[] = []
       await Promise.all(
-        [...active.keys()].map(async (processId) => {
+        [...active.keys(), ...pipes.keys()].map(async (processId) => {
           const result = await manager.stop(processId, policy)
           if (result.ok) {
             stopped.push(result.data)
@@ -522,10 +568,12 @@ export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
     },
 
     list() {
-      return [...active.values()].map((entry) => entry.info)
+      return [...active.values(), ...pipes.values()].map((entry) => entry.info)
     },
 
     async waitForExit(processId) {
+      const pipe = pipes.get(processId)
+      if (pipe) return { ok: true, data: await pipe.exited }
       const entry = getActive(processId)
       if (!entry.ok) {
         return entry
