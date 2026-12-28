@@ -23,6 +23,8 @@ export interface NativeProviderInput {
 export interface NativeProvider {
   readonly providerSessionId: string
   readonly canSteer: boolean
+  /** Optional diagnostic. Never exports identity, balances or window details. */
+  quotaStatus?(): Promise<'available' | 'limited' | 'unknown'>
   run(text: string, onAccepted: () => void): Promise<'completed' | 'interrupted'>
   steer(text: string): Promise<void>
   interrupt(): Promise<void>

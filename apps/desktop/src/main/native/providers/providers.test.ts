@@ -175,3 +175,33 @@ it('denies timed out and cancelled approvals', async () => {
     vi.useRealTimers()
   }
 })
+
+// Deliberately opt-in: the standard suite never authenticates against an account.
+if (process.env['TESKRA_LIVE_QUOTA_TEST'] === '1') {
+  for (const protocol of ['codex', 'claude'] as const) {
+    it(
+      'checks real ' + protocol + ' quota visibility without starting a model turn',
+      async () => {
+        const fixture = setup(protocol)
+        const definition =
+          protocol === 'codex'
+            ? (await import('../../agents/definitions/codex')).CODEX_AGENT
+            : (await import('../../agents/definitions/claude')).CLAUDE_AGENT
+        const provider = await openNativeProvider({
+          ...fixture,
+          command: definition.executable.command,
+          args: [],
+          env: {},
+          onApproval: async () => false,
+        })
+        try {
+          const result = await provider.quotaStatus?.()
+          expect(['available', 'limited']).toContain(result)
+        } finally {
+          await provider.close()
+        }
+      },
+      45000,
+    )
+  }
+}

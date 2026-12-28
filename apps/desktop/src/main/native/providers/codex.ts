@@ -218,6 +218,16 @@ export async function openCodex(input: NativeProviderInput): Promise<NativeProvi
     return {
       providerSessionId: id,
       canSteer: true,
+      async quotaStatus() {
+        const result = await call('account/rateLimits/read', {})
+        const limits = object(result['rateLimits'])
+        const used = [limits['primary'], limits['secondary']].flatMap((value) => {
+          if (!value) return []
+          const percent = object(value)['usedPercent']
+          return typeof percent === 'number' ? [percent] : []
+        })
+        return !used.length ? 'unknown' : used.some((n) => n >= 100) ? 'limited' : 'available'
+      },
       async run(text, onAccepted) {
         if (active || closed) throw new Error('Codex session unavailable')
         const done = deferred<Outcome>()

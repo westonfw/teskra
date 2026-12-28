@@ -177,6 +177,16 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
     return {
       providerSessionId: sessionId,
       canSteer: false,
+      async quotaStatus() {
+        const status = await bounded(
+          q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+        )
+        if (!status.rate_limits_available || !status.rate_limits) return 'unknown'
+        const used = [status.rate_limits.five_hour, status.rate_limits.seven_day].flatMap((w) =>
+          typeof w?.utilization === 'number' ? [w.utilization] : [],
+        )
+        return !used.length ? 'unknown' : used.some((n) => n >= 100) ? 'limited' : 'available'
+      },
       async run(text, onAccepted) {
         if (active || closed) throw new Error('Claude session unavailable')
         const id = randomUUID()
