@@ -1,0 +1,90 @@
+import { z } from 'zod'
+import { ipcIdSchema as id, ipcTextSchema as text, IPC_PATH_MAX } from './limits'
+import type { NativePage, NativeSession } from './native-session'
+
+import { mailDispatchInputSchema, type MailDispatch } from './mailbox'
+const mail = { workspaceId: id, id, attempt: z.int().positive() }
+const session = { sessionId: id }
+const epoch = z.int().positive()
+const after = z.int().nonnegative()
+const path = z.string().max(IPC_PATH_MAX)
+const message = text.refine((t) => t.trim().length > 0)
+export const webRequests = {
+  mailTasks: z.strictObject({ workspaceId: id }),
+  mailList: z.strictObject({ workspaceId: id }),
+  mailDispatch: mailDispatchInputSchema,
+  mailRetry: z.strictObject(mail),
+  mailExecute: z.strictObject({ ...mail, reviewers: z.array(id).min(1).max(4).optional() }),
+  pair: z.strictObject({ code: id }),
+  state: z.strictObject({}),
+  logout: z.strictObject({}),
+  create: z.strictObject({
+    workspaceId: id,
+    agentType: id,
+    title: message,
+    operationId: id,
+    accountProfileId: id.optional(),
+  }),
+  read: z.strictObject({ ...session, after }),
+  command: z.strictObject({
+    ...session,
+    epoch,
+    operationId: id,
+    type: z.enum(['send', 'steer', 'interrupt', 'reply', 'resume']),
+    text: message.optional(),
+    turnId: id.optional(),
+    requestId: id.optional(),
+    allow: z.boolean().optional(),
+  }),
+  terminal: z.strictObject({
+    ...session,
+    clientId: id,
+    action: z.enum(['read', 'claim', 'write', 'release']),
+    after: after.optional(),
+    text: text.optional(),
+  }),
+  files: z.strictObject({ ...session, path }),
+  diff: z.strictObject(session),
+  feedback: z.strictObject({
+    ...session,
+    path,
+    version: id,
+    line: z.int().positive(),
+    text: message,
+    operationId: id,
+    epoch,
+  }),
+}
+export type WebRole = 'control' | 'read'
+export interface WebSnapshot {
+  version: 1
+  role: WebRole
+  credentialAvailable: boolean
+  workspaces: { id: string; name: string }[]
+  agents: { agentType: string; name: string; canSteer: boolean }[]
+  profiles: { id: string; name: string; agentType: string }[]
+  sessions: NativeSession[]
+}
+interface Responses {
+  mailTasks: { id: string; title: string }[]
+  mailList: MailDispatch[]
+  mailDispatch: MailDispatch
+  mailRetry: MailDispatch
+  mailExecute: MailDispatch
+  pair: WebSnapshot
+  state: WebSnapshot
+  logout: void
+  create: NativeSession
+  read: NativePage
+  command: void
+  terminal: { cursor: number; reset: boolean; data: string; owner: boolean; closed: boolean }
+  files: { entries: { name: string; directory: boolean }[]; text?: string; version?: string }
+  diff: { text: string; preflight: string[] }
+  feedback: void
+}
+export type WebApi = {
+  [K in keyof typeof webRequests]: {
+    request: z.infer<(typeof webRequests)[K]>
+    response: Responses[K]
+  }
+}

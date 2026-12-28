@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 
 import type {
   IpcResult,
+  NativeSession,
   PublicAppError,
   SystemHealth,
   WorkspaceRuntimeRef,
@@ -120,7 +121,33 @@ import { createWorkspaceManager } from '../workspace/workspace-manager'
 import { createWslManager } from '../workspace/wsl-manager'
 import type { TeskraRuntime } from './facade'
 
+/** Private host integration surface. Never registered on either IPC transport. */
+export interface RuntimeServices {
+  db: TeskraDatabase['connection']
+  repositories: ReturnType<typeof createRepositories>
+  runtimeFor: (ref: WorkspaceRuntimeRef) => ReturnType<typeof createWorkspaceRuntime>
+  processManager: ReturnType<typeof createProcessManager>
+  registry: Extract<ReturnType<typeof createDefaultAgentRegistry>, { ok: true }>['data']
+  agentDetector: ReturnType<typeof createAgentDetector>
+  accountProfileManager: ReturnType<typeof createAccountProfileManager>
+  profileAdapters: Extract<
+    ReturnType<typeof createAccountProfileAdapterRegistry>,
+    { ok: true }
+  >['data']
+  commands: CommandRunner
+  decisionService: ReturnType<typeof createDecisionService>
+  hostProcesses: ReturnType<typeof createHostProcessControl>
+  events: import('../events/event-bus').EventBus
+  config: ReturnType<typeof createConfigService>
+  credentialAvailable: boolean
+  autoCommit: ReturnType<typeof createAutoCommitService>
+  stopWebExecutions(): Promise<void>
+  nativeSlots: Map<string, NativeSession>
+  onSlotReleased: () => void
+}
+
 export interface ComposeRuntimeOptions {
+  readonly onServices?: (services: RuntimeServices) => void
   readonly paths?: TeskraPaths
   readonly database?: TeskraDatabase
   readonly commands?: CommandRunner
@@ -597,7 +624,13 @@ export async function composeTeskraRuntime(
     watchdog: { noteActivity: (runId) => observationWatchdog.current?.noteActivity(runId) },
     onUsage: (runId, usage, source) => usageTracker.record(runId, usage, source),
   })
+  const nativeSlots = new Map<string, NativeSession>()
+  let onSlotReleased!: () => void
   const agentManager = createAgentManager({
+    nativeSlots,
+    onQueueReady: (advance) => {
+      onSlotReleased = advance
+    },
     registry: registeredAgents.data,
     adapters: [
       createCodexAdapter(adapterOptions),
@@ -758,9 +791,48 @@ export async function composeTeskraRuntime(
         : resolved
     },
   })
+  // Web panels run after the dispatch workflow has settled. Keep their
+  // queued and running members cancellable until the panel writes its
+  // outcome. A reviewer may still be preparing a disposable snapshot.
+  let closingWeb = false
+  const webReviewers = new Set<string>()
+  if (options.onServices) {
+    for (const event of [
+      'agent.completed',
+      'agent.failed',
+      'agent.cancelled',
+      'agent.interrupted',
+    ] as const)
+      events.subscribe(event, ({ runId }) => {
+        webReviewers.delete(runId)
+      })
+  }
   const reviewerService = createReviewerService({
     registry: registeredAgents.data,
-    agents: agentManager,
+    agents: !options.onServices
+      ? agentManager
+      : {
+          ...agentManager,
+          async start(request) {
+            if (closingWeb)
+              return {
+                ok: false,
+                error: {
+                  code: 'CAPABILITY_NOT_AVAILABLE',
+                  message: 'Host is shutting down.',
+                  retryable: false,
+                },
+              }
+            const started = await agentManager.start(request)
+            if (started.ok) {
+              const run = started.data
+              if (closingWeb) await agentManager.cancel(run.id)
+              else if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status))
+                webReviewers.add(run.id)
+            }
+            return started
+          },
+        },
     worktreeManager,
     runs: repositories.agentRuns,
     worktrees: repositories.worktrees,
@@ -1546,5 +1618,31 @@ export async function composeTeskraRuntime(
     },
   }
 
+  options.onServices?.({
+    db: database.connection,
+    repositories,
+    runtimeFor,
+    processManager,
+    registry: registeredAgents.data,
+    agentDetector,
+    accountProfileManager,
+    profileAdapters: accountProfileAdapters.data,
+    commands,
+    decisionService,
+    hostProcesses,
+    events,
+    config,
+    nativeSlots,
+    onSlotReleased,
+    credentialAvailable: credentials.isAvailable(),
+    autoCommit,
+    async stopWebExecutions() {
+      closingWeb = true
+      await Promise.allSettled([
+        dispatchService.dispose(),
+        ...[...webReviewers].map((id) => agentManager.cancel(id)),
+      ])
+    },
+  })
   return { ok: true, data: runtime }
 }
