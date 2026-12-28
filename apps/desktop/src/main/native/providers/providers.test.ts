@@ -60,7 +60,7 @@ const result=terminal_reason=>emit({type:'result',session_id,subtype:'success',i
 require('node:readline').createInterface({input:source}).on('line',line=>{
  const m=JSON.parse(line)
  if(m.type==='control_request'){
-   emit({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{claude_code_version:'2.1.358',commands:[],models:[],still_queued:[]}}})
+   emit({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{claude_code_version:'2.1.358',settings_applied:!!m.request.settings,commands:[],models:[],still_queued:[]}}})
    if(m.request.subtype==='interrupt')result('aborted_streaming')
  }
  if(m.type==='user'){
