@@ -413,8 +413,13 @@ describe('AutoCommitService (TASK-087)', () => {
         resolve(payload)
       })
     })
+    const initial = await headOf(fixture, worktree.path)
+    await fixture.service.waitForRun('run-1')
+    expect(await headOf(fixture, worktree.path)).toBe(initial)
     fixture.events.emit('agent.completed', { runId: 'run-1', exitCode: 0 })
 
+    await fixture.service.waitForRun('run-1')
+    expect(await headOf(fixture, worktree.path)).not.toBe(initial)
     const payload = await committed
     expect(payload).toMatchObject({ runId: 'run-1', worktreeId: worktree.id })
     expect(await headOf(fixture, worktree.path)).toBe(payload.commitHash)
@@ -422,7 +427,7 @@ describe('AutoCommitService (TASK-087)', () => {
     // A failure through the event path resolves as a logged warning, never a
     // throw or unhandled rejection.
     fixture.events.emit('agent.completed', { runId: 'run-missing', exitCode: 0 })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await fixture.service.waitForRun('run-missing')
     fixture.service.dispose()
   })
 })

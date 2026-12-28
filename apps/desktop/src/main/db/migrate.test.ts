@@ -236,9 +236,9 @@ describe('runMigrations (TASK-006)', () => {
 })
 
 describe('MIGRATIONS registry (TASK-006)', () => {
-  it('is the ordered 001–021 chain', () => {
+  it('is the ordered 001–022 chain', () => {
     expect(MIGRATIONS.map((m) => m.version)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
     ])
     expect(MIGRATIONS.map((m) => m.name)).toEqual([
       '001_init',
@@ -262,6 +262,7 @@ describe('MIGRATIONS registry (TASK-006)', () => {
       '019_pending_decisions',
       '020_native_sessions',
       '021_native_approval',
+      '022_mailbox',
     ])
   })
 
@@ -272,16 +273,16 @@ describe('MIGRATIONS registry (TASK-006)', () => {
       ok: true,
       data: {
         fromVersion: 0,
-        toVersion: 21,
-        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+        toVersion: 22,
+        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
       },
     })
     expect(appliedVersions(db)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
     ])
 
     const second = migrateDatabase(db)
-    expect(second).toEqual({ ok: true, data: { fromVersion: 21, toVersion: 21, applied: [] } })
+    expect(second).toEqual({ ok: true, data: { fromVersion: 22, toVersion: 22, applied: [] } })
   })
 
   it('007/008 upgrade a populated v6 database without losing workflow runs or steps (TASK-056/062)', () => {
@@ -313,8 +314,8 @@ describe('MIGRATIONS registry (TASK-006)', () => {
       ok: true,
       data: {
         fromVersion: 6,
-        toVersion: 21,
-        applied: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+        toVersion: 22,
+        applied: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
       },
     })
 

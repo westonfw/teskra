@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,6 +13,7 @@ import {
   createAgentRunRepository,
   createCriteriaRepository,
   createHandoffRepository,
+  createReviewRepository,
   createTaskRepository,
   createWorkflowRunRepository,
   createWorkspaceRepository,
@@ -20,6 +21,9 @@ import {
 } from '../db/repositories'
 import { createEventBus, type EventBus } from '../events/event-bus'
 import { createWorktreeManager } from '../git/worktree-manager'
+import { createAutoCommitService } from '../git/auto-commit-service'
+import { createMailbox } from '../native/mailbox'
+import { createCriteriaManager } from '../tasks/criteria-manager'
 import { createTeskraPaths } from '../paths'
 import { createCommandRunner, type CommandRunner } from '../process/command-runner'
 import {
@@ -33,6 +37,9 @@ import { createDefaultAgentRegistry } from '../agents/agent-registry'
 import { CODEX_AGENT } from '../agents/definitions/codex'
 import { FAKE_AGENT } from '../agents/definitions/fake'
 import { createRunLogStore } from '../agents/run-log-store'
+import { createReviewerService } from '../agents/reviewer-service'
+import { createReviewCollector } from '../agents/review-collector'
+import { createReviewPanelService } from '../agents/review-panel-service'
 import type { ContextBuilder } from '../memory/context-builder'
 import { createDispatchService, type DispatchService } from './dispatch-service'
 import { createWorkflowEngine } from './workflow-engine'
@@ -86,6 +93,7 @@ function mockAdapter(definition: AgentDefinition): CodingAgentAdapter {
 }
 
 interface Fixture {
+  readonly mailbox: () => ReturnType<typeof createMailbox>
   readonly service: DispatchService
   readonly events: EventBus<WorkbenchEvents>
   readonly commands: CommandRunner
@@ -151,6 +159,7 @@ async function setup(
   const runs = createAgentRunRepository(database)
   const handoffs = createHandoffRepository(database)
   const criteria = createCriteriaRepository(database)
+  const reviews = createReviewRepository(database)
   const workflowRuns = createWorkflowRunRepository(database)
   const workspace = workspaces.create(
     {
@@ -230,6 +239,7 @@ async function setup(
     adapters: [codex, fake],
     runs,
     agentEvents: createAgentEventRepository(database),
+    reviewCollector: createReviewCollector({ reviews, runs, criteria }),
     handoffs,
     workspaces,
     tasks,
@@ -258,6 +268,65 @@ async function setup(
     events,
   })
   return {
+    mailbox: () => {
+      const reviewer = createReviewerService({
+        registry: registry.data,
+        agents,
+        worktreeManager,
+        runs,
+        worktrees,
+        events,
+      })
+      const panel = createReviewPanelService({
+        registry: registry.data,
+        reviewer,
+        agents,
+        runs,
+        worktrees,
+        reviews,
+        tasks,
+        workspaces,
+        criteria,
+        handoffs,
+        promptTemplates,
+        paths,
+        events,
+      })
+      const autoCommit = createAutoCommitService({
+        commands,
+        runs,
+        workspaces,
+        worktrees,
+        handoffs,
+        events,
+        resolveRuntime,
+      })
+      return createMailbox(
+        database,
+        {
+          workflow: {
+            dispatch: service.dispatch,
+            fullLaunchDefaults: async () => ({
+              ok: true,
+              data: {
+                implementer: 'fake',
+                reviewers: ['codex'],
+                testCommand: '',
+                testCommandFromRepo: false,
+              },
+            }),
+          },
+          criteria: createCriteriaManager({ criteria, tasks, runs, events }),
+          worktree: worktreeManager,
+          handoff: { get: ({ runId }) => handoffs.getByRunId(runId) },
+          review: {
+            startPanel: panel.startPanel,
+            listCriterionScores: ({ runId }) => reviews.listScoresByRun(runId ?? ''),
+          },
+        },
+        autoCommit,
+      )
+    },
     service,
     events,
     commands,
@@ -311,6 +380,58 @@ async function awaitAdapterStart(
 }
 
 describe('DispatchService (TASK-059)', () => {
+  it('reviews the committed implementation in a disposable snapshot and isolates two deliveries', async () => {
+    const fixture = await setup()
+    const mailbox = fixture.mailbox()
+    const workspaceId = 'workspace-1'
+    const artifacts: string[] = []
+    for (const body of ['first', 'second']) {
+      const { id } = mailbox.dispatch({
+        workspaceId,
+        taskId: 'task-1',
+        operationId: body,
+        agentType: 'fake',
+        prompt: body,
+      })
+      const delivery = mailbox.execute(workspaceId, id, 1)
+      const implement = await awaitAdapterStart(fixture.adapters.fake)
+      const files = requireOk(fixture.paths.runFiles(implement.runId))
+      const plan = join(files.artifacts, 'plan.txt')
+      artifacts.push(plan)
+      writeFileSync(plan, body)
+      writeFileSync(join(String(implement.worktreePath), 'README.md'), body)
+      writeFileSync(
+        files.handoff,
+        JSON.stringify({ runId: implement.runId, type: 'implementation', summary: body }),
+      )
+      finishRun(fixture, implement.runId, 'fake')
+      const reviewer = await awaitAdapterStart(fixture.adapters.codex)
+      expect(mailbox.get(workspaceId, id).status).toBe('running')
+      expect(reviewer.worktreePath).not.toBe(implement.worktreePath)
+      expect(readFileSync(join(String(reviewer.worktreePath), 'README.md'), 'utf8')).toBe(body)
+      const reviewed = requireOk(fixture.paths.runFiles(reviewer.runId))
+      writeFileSync(
+        reviewed.handoff,
+        JSON.stringify({
+          runId: reviewer.runId,
+          type: 'review',
+          summary: body,
+          targetRunId: implement.runId,
+          criterionScores: [{ criterionId: 'criterion-1', result: 'pass' }],
+        }),
+      )
+      finishRun(fixture, reviewer.runId, 'codex')
+      expect(await delivery).toMatchObject({ status: 'completed', runId: implement.runId })
+      await vi.waitFor(() => {
+        const trees = requireOk(fixture.worktrees.listByWorkspace(workspaceId))
+        expect(trees.some((t) => t.runId === reviewer.runId && t.state !== 'discarded')).toBe(false)
+      })
+      vi.mocked(fixture.adapters.fake.start).mockClear()
+      vi.mocked(fixture.adapters.codex.start).mockClear()
+    }
+    expect(artifacts.map((path) => readFileSync(path, 'utf8'))).toEqual(['first', 'second'])
+  })
+
   it('dispatches the specified agent into a worktree and settles Task → Agent → Handoff', async () => {
     const fixture = await setup()
 

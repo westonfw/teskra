@@ -765,6 +765,63 @@ const SCHEMA: Record<string, TableSpec> = {
     ],
     indexes: [],
   },
+  mail_dispatches: {
+    source: '§139.1 migration 022 (TASK-157)',
+    columns: [
+      ['id', 'TEXT', 1, null, 1],
+      ['workspace_id', 'TEXT', 1, null, 0],
+      ['task_id', 'TEXT', 1, null, 0],
+      ['agent_type', 'TEXT', 1, null, 0],
+      ['operation_id', 'TEXT', 1, null, 0],
+      ['prompt', 'TEXT', 1, null, 0],
+      ['parent_id', 'TEXT', 0, null, 0],
+      ['parent_attempt', 'INTEGER', 0, null, 0],
+      ['root_id', 'TEXT', 1, null, 0],
+      ['depth', 'INTEGER', 1, null, 0],
+      ['attempt', 'INTEGER', 1, null, 0],
+      ['created_at', 'TEXT', 1, null, 0],
+    ],
+    foreignKeys: [
+      { from: 'parent_id', table: 'mail_dispatches', to: 'id', onDelete: 'CASCADE' },
+      { from: 'task_id', table: 'tasks', to: 'id', onDelete: 'CASCADE' },
+      { from: 'workspace_id', table: 'workspaces', to: 'id', onDelete: 'CASCADE' },
+    ],
+    indexes: [
+      { name: 'idx_mail_root', unique: false, partial: false, columns: ['root_id'] },
+      {
+        name: 'idx_mail_operation',
+        unique: true,
+        partial: false,
+        columns: ['workspace_id', 'operation_id'],
+      },
+    ],
+  },
+  mail_attempts: {
+    source: '§139.1 migration 022 (TASK-157)',
+    columns: [
+      ['dispatch_id', 'TEXT', 1, null, 1],
+      ['attempt', 'INTEGER', 1, null, 2],
+      ['status', 'TEXT', 1, null, 0],
+      ['epoch', 'INTEGER', 0, null, 0],
+      ['run_id', 'TEXT', 0, null, 0],
+      ['workflow_run_id', 'TEXT', 0, null, 0],
+      ['panel_id', 'TEXT', 0, null, 0],
+      ['text', 'TEXT', 0, null, 0],
+      ['created_at', 'TEXT', 1, null, 0],
+      ['finished_at', 'TEXT', 0, null, 0],
+    ],
+    foreignKeys: [
+      { from: 'panel_id', table: 'review_panels', to: 'id', onDelete: 'SET NULL' },
+      { from: 'workflow_run_id', table: 'workflow_runs', to: 'id', onDelete: 'SET NULL' },
+      { from: 'run_id', table: 'agent_runs', to: 'id', onDelete: 'SET NULL' },
+      { from: 'dispatch_id', table: 'mail_dispatches', to: 'id', onDelete: 'CASCADE' },
+    ],
+    indexes: [
+      { name: 'idx_mail_running', unique: false, partial: true, columns: ['status'] },
+      { name: 'idx_mail_workflow', unique: true, partial: true, columns: ['workflow_run_id'] },
+      { name: 'idx_mail_run', unique: true, partial: true, columns: ['run_id'] },
+    ],
+  },
   pending_decisions: {
     source: '§139.1 lines 5695–5728 (migration 019, TASK-128)',
     columns: [

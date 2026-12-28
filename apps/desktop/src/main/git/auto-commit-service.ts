@@ -56,6 +56,8 @@ export interface AutoCommitService {
    * `agent.completed` subscription drives it in production.
    */
   commitCompletedRun(runId: string): Promise<IpcResult<AutoCommitOutcome>>
+  /** Observe an existing completion handler. Never starts a commit. */
+  waitForRun(runId: string): Promise<void>
   dispose(): void
 }
 
@@ -194,8 +196,12 @@ export function createAutoCommitService(deps: AutoCommitServiceDeps): AutoCommit
   }
 
   let stopSubscription: () => void = () => {}
+  const pending = new Map<string, Promise<void>>()
 
   const service: AutoCommitService = {
+    waitForRun(runId) {
+      return pending.get(runId) ?? Promise.resolve()
+    },
     async commitCompletedRun(runId) {
       const run = deps.runs.getById(runId)
       if (!run.ok) return run
@@ -262,7 +268,8 @@ export function createAutoCommitService(deps: AutoCommitServiceDeps): AutoCommit
   }
 
   stopSubscription = deps.events.subscribe('agent.completed', ({ runId }) => {
-    void service
+    if (pending.has(runId)) return
+    const completed = service
       .commitCompletedRun(runId)
       .then((outcome) => {
         if (!outcome.ok) {
@@ -275,6 +282,10 @@ export function createAutoCommitService(deps: AutoCommitServiceDeps): AutoCommit
       .catch((cause: unknown) => {
         logger.error({ runId, cause }, 'Unexpected auto-commit failure.')
       })
+      .finally(() => {
+        pending.delete(runId)
+      })
+    pending.set(runId, completed)
   })
 
   return service

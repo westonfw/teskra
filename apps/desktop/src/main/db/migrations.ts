@@ -24,6 +24,7 @@ import agentRunUsageSql from './migrations/018_agent_run_usage.sql?raw'
 import pendingDecisionsSql from './migrations/019_pending_decisions.sql?raw'
 import nativeSessionsSql from './migrations/020_native_sessions.sql?raw'
 import nativeApprovalSql from './migrations/021_native_approval.sql?raw'
+import mailboxSql from './migrations/022_mailbox.sql?raw'
 
 /**
  * The canonical migration chain (TASK-006). The .sql files under
@@ -81,6 +82,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 19, name: '019_pending_decisions', sql: pendingDecisionsSql },
   { version: 20, name: '020_native_sessions', sql: nativeSessionsSql },
   { version: 21, name: '021_native_approval', sql: nativeApprovalSql },
+  { version: 22, name: '022_mailbox', sql: mailboxSql },
 ]
 
 /** Brings the database schema up to the latest known version. */

@@ -5839,6 +5839,52 @@ CREATE INDEX idx_pending_decisions_workspace_open
 CREATE INDEX idx_pending_decisions_run ON pending_decisions(run_id);
 ```
 
+## 022_mailbox.sql — 多 Agent 派发与交付（TASK-157）
+
+同一工作区与操作 ID 只创建一次派发。尝试号标识当前执行，保留每次尝试的独立记录，
+只有当前尝试能领取、关联本次隔离 Run、回报结果。根派发树最多 16 次尝试，含失败重试，
+最大深度 3，每个派发至多 3 次，每个工作区至多同时执行 4 个派发。限额检查、领取和
+回报各自处于独立写事务。重启后原宿主的运行中尝试需人工核实，禁止自动再次执行。
+Workspace、Task 或父派发删除时级联移除所属派发与尝试。清理 Run、Workflow 或 Panel
+仅清空对应引用。报告不能自行生成 Run、修改审批或推进已存在的工作流。
+
+```sql
+CREATE TABLE mail_dispatches (
+  id TEXT PRIMARY KEY NOT NULL,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  agent_type TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  parent_id TEXT REFERENCES mail_dispatches(id) ON DELETE CASCADE,
+  parent_attempt INTEGER,
+  root_id TEXT NOT NULL,
+  depth INTEGER NOT NULL CHECK(depth BETWEEN 0 AND 3),
+  attempt INTEGER NOT NULL CHECK(attempt BETWEEN 1 AND 3),
+  created_at TEXT NOT NULL,
+  CHECK((parent_id IS NULL) = (parent_attempt IS NULL))
+);
+CREATE UNIQUE INDEX idx_mail_operation ON mail_dispatches(workspace_id, operation_id);
+CREATE INDEX idx_mail_root ON mail_dispatches(root_id);
+
+CREATE TABLE mail_attempts (
+  dispatch_id TEXT NOT NULL REFERENCES mail_dispatches(id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL CHECK(attempt BETWEEN 1 AND 3),
+  status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed')),
+  epoch INTEGER,
+  run_id TEXT REFERENCES agent_runs(id) ON DELETE SET NULL,
+  workflow_run_id TEXT REFERENCES workflow_runs(id) ON DELETE SET NULL,
+  panel_id TEXT REFERENCES review_panels(id) ON DELETE SET NULL,
+  text TEXT,
+  created_at TEXT NOT NULL,
+  finished_at TEXT,
+  PRIMARY KEY(dispatch_id, attempt)
+);
+CREATE UNIQUE INDEX idx_mail_run ON mail_attempts(run_id) WHERE run_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_mail_workflow ON mail_attempts(workflow_run_id) WHERE workflow_run_id IS NOT NULL;
+CREATE INDEX idx_mail_running ON mail_attempts(status) WHERE status='running';
+```
+
 ## 外键与删除策略（全表汇总）
 
 原文有 4 处关联缺少显式 FK 与删除策略，此处补齐：

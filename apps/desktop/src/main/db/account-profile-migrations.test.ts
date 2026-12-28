@@ -82,7 +82,11 @@ describe('migrations 012/013 (TASK-095)', () => {
     const upgraded = migrateDatabase(db)
     expect(upgraded).toEqual({
       ok: true,
-      data: { fromVersion: 11, toVersion: 21, applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21] },
+      data: {
+        fromVersion: 11,
+        toVersion: 22,
+        applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+      },
     })
 
     const runs = db.prepare('SELECT id FROM agent_runs ORDER BY id').all() as { id: string }[]
@@ -125,7 +129,7 @@ describe('migrations 012/013 (TASK-095)', () => {
   it('is re-runnable: a second migrateDatabase applies nothing', () => {
     const db = migratedDb()
     const second = migrateDatabase(db)
-    expect(second).toEqual({ ok: true, data: { fromVersion: 21, toVersion: 21, applied: [] } })
+    expect(second).toEqual({ ok: true, data: { fromVersion: 22, toVersion: 22, applied: [] } })
   })
 
   it('passes foreign_key_check after migrating with rows in place', () => {
