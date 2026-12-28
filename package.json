@@ -26,7 +26,11 @@
     "test:security": "npm run build && node scripts/assert-security-baseline.mjs",
     "check:task-docs": "node scripts/check-task-docs.mjs",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "build:web": "node scripts/build-web.mjs && node scripts/build-web-host.mjs",
+    "web": "node scripts/web.mjs",
+    "test:web": "npm run build:web && node scripts/smoke-web.mjs",
+    "test:web:tls": "node scripts/smoke-web-tls.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

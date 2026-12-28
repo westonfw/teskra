@@ -1,0 +1,95 @@
+.mailbox {
+  flex: 1;
+  container-type: inline-size;
+}
+.mail-scroll {
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+.mail-scroll > * {
+  max-width: 730px;
+  margin: 0 auto 12px;
+}
+.mail-scroll > p {
+  color: var(--quiet);
+  text-align: center;
+  padding: 15px 0;
+}
+.mail-scroll form,
+.mail-item {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  background: white;
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.mail-scroll .selectors {
+  margin: 0;
+}
+.mail-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.mail-controls button,
+.mail-status {
+  flex: none;
+}
+.mail-item p {
+  white-space: pre-wrap;
+  max-height: 190px;
+  overflow: auto;
+  font-size: 14px;
+}
+.mail-item details {
+  color: var(--quiet);
+  min-width: 0;
+  font-size: 13px;
+}
+.mail-item summary {
+  cursor: pointer;
+}
+.mail-item code {
+  display: block;
+  margin: 6px 0;
+}
+.mail-status {
+  font-size: 12px;
+  color: #4a6071;
+  padding: 3px 9px;
+  border-radius: 5px;
+  background: #f1f4f6;
+}
+.mail-status.completed,
+.mail-result {
+  color: var(--teal);
+  background: #edfaf6;
+}
+.mail-result {
+  padding: 8px;
+}
+.mail-status.failed {
+  color: #922b2e;
+  background: #fff0ed;
+}
+.mail-status.running {
+  color: #185794;
+  background: #e8f2ff;
+}
+@container (max-width: 425px) {
+  .mail-scroll {
+    padding: 10px;
+  }
+  .mail-scroll form,
+  .mail-item {
+    padding: 12px;
+  }
+  .mail-scroll form .mail-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

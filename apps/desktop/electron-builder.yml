@@ -22,6 +22,8 @@ directories:
 # collected automatically from the package.json dependency tree.
 files:
   - out/**
+  - '!out/web/**'
+  - '!out/server/**'
   - package.json
   - '!**/*.map'
 
