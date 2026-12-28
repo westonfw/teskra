@@ -2,9 +2,23 @@
 
 **Orchestrate your coding agents.**
 
-Teskra 是一个 **Windows-first、Task-first、Agent-first** 的桌面端多 Agent 编码工作台（Electron 应用），在同一个 GUI 内统一调度 Codex CLI、Claude Code 等 Coding Agent，并提供 Workspace、PTY Terminal、Git Worktree 隔离、Review、Crash Recovery 与 Workflow 编排能力。
+Teskra 是一个 **Windows-first、Task-first、Agent-first** 的多 Agent 编码工作台，提供 Electron 桌面端和个人 Web 宿主，在同一个 GUI 内统一调度 Codex CLI、Claude Code 等 Coding Agent，并提供 Workspace、PTY Terminal、Git Worktree 隔离、Review、Crash Recovery 与 Workflow 编排能力。
 
 ![Home Dashboard](docs/screenshots/home.png)
+
+## 启动 Web 工作台
+
+在执行主机上用 Node 22 安装依赖，准备一个已提交的 Git 仓库，并登录打算使用的 CLI。桌面应用和 Web 宿主使用同一数据目录时需先关闭桌面应用。
+
+```bash
+npm ci
+npm run build:web
+npm run web -- --workspace /path/to/trusted-repo --trust
+```
+
+打开 [本机工作台](http://127.0.0.1:7331)，输入主机终端给出的单次配对码。选择 Agent 后发送第一条消息，系统会为会话创建独立 Git 工作树。**仅对可信仓库使用 `--trust`**。已有受信任的工作区可省略该参数。控制设备能输入终端命令，请妥善保管配对码。
+
+原生协议当前验证了 Codex CLI 0.180.0 和 Claude Code 2.1.358。其他版本会禁用相应原生入口。详见 [主机配置、远程配对及验证记录](docs/web-host.md)。
 
 ## V3 调研与原型
 

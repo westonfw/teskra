@@ -1,0 +1,75 @@
+# 个人 Web 宿主
+
+## 从本机开始
+
+在运行 Git、Agent 和终端的主机上执行以下命令。要求 Node 22、npm、Git、至少一个已提交且位于命名分支的仓库。先通过主机上的 CLI 完成登录。仓库内路径可用空格，shell 中要加引号。
+
+```bash
+npm ci
+npm run build:web
+npm run web -- --workspace "/path/to/repo" --trust
+```
+
+访问 `http://127.0.0.1:7331`，输入主机打印的控制配对码。通过多个 `--workspace` 授权多个仓库，`--trust` 会把这次指定的仓库持久化为受信任。信任后仓库本地配置、提示和工作流可被加载。已经信任时省略此参数。不要将不可信仓库或包含密码的目录交给宿主。宿主只接受 Git 根目录。
+
+默认使用桌面端的数据根。启动时会升级数据库并恢复中断记录，同一数据根只能有一个宿主。试用时可先将 `TESKRA_HOME` 指向独立绝对目录，此时桌面已有的工作区、任务和账号档案不会自动复制。切换前先退出原宿主。Web 和桌面均须使用支持当前数据库版本的构建。Web 需要 Node 22 能加载的 better-sqlite3 和 node-pty。出现原生模块加载故障时，在 Node 22 的独立检出中运行 `npm ci` 并通过 `npm run test:web` 验证。
+
+## 使用方式
+
+- 选择仓库，新建隔离会话。首条消息会进入独立工作树。Enter 排队，Shift + Enter 换行，支持插话时按 Ctrl + Enter 或 ⌘ + Enter。Codex 只向当前轮次插话。Claude 支持排队。主动中断将暂停队列。
+- 审批按会话、轮次、请求和宿主代次绑定，60 秒无人回答时拒绝。只允许本次。提供方未返回独立送达证据时，界面会注明未确认。工具审批无法拦截所有操作。
+- 关闭标签页后 Agent 可继续运行。页面刷新或换设备后按序号补读。每个会话最多保留最近 1,024 个事件，超出部分显示截断提示。排队上限 64 条且总计不超过 512 KiB。崩溃后未确认的执行不会重发。请先核对文件和记录，再恢复尚未发送的队列。
+- 每轮结束释放执行额度，保留提供方会话和工作树。继续前核对主机、账号 Home、进程、工作树归属、分支、HEAD 及脏文件。进程尚存时保留额度，无法确认退出时不会冒险向复用的 PID 发信号。工作树在休眠期间变化时先暂停。超大工作树可能超过检查上限，未跟踪文件最多 4,096 个、合计 32 MiB。
+- 终端允许多端查看，只有一个设备的一个标签页可以写入。回放保留最近 128 Ki 个 UTF-16 代码单元。释放、撤销或写入租约过期会结束 shell，切换面板前保存工作。文件预览只开放授权工作树中的常规文本文件，跳过隐藏路径、链接和敏感扩展名。行反馈发送前复核版本。变更页提供 Git 差异与合并预检，未跟踪文件单独列名。
+- 收件箱对已有任务派发。先在桌面准备已确认的验收标准及评审人。每次执行创建独立 Run 和工作树。Review 及 Criteria Gate 通过后才能交付。单个工作区同时最多 4 次派发，每项最多尝试 3 次，深度上限 3，同一根派发最多 16 次尝试。原生对话结束不会自动交付。工作树隔离无法限制 OS 用户权限。
+
+## 远程与移动设备
+
+以下命令只应在自己管理的可信网络内使用。证书须受浏览器信任且覆盖指定主机名。域名、端口和页面地址必须与 `--origin` 一致。示例中的主机、地址、仓库和证书路径需替换为实际值。
+
+```bash
+npm run web -- --workspace /srv/repo --origin https://work.example.org:7443 --bind 192.168.1.20 --cert /secure/fullchain.pem --key /secure/key.pem
+```
+
+在宿主终端输入 `pair read` 或 `pair control` 生成单次配对码，有效期 5 分钟。设备打开同源地址配对。控制设备能以主机用户身份操作终端和启动工具。只读设备也能看会话、文件和终端输出。设备授权覆盖本次启动选定的全部仓库，有效期最多 24 小时，重启失效。用 `devices` 列出授权，用 `revoke <id>` 撤销，`quit` 关闭服务。
+
+浏览器通过同源 JSON 请求提交操作，SSE 只通知刷新。设备使用 HttpOnly、SameSite=Strict Cookie，HTTPS 额外使用 Secure 和 __Host- 前缀。主机校验 Host、Origin、方法、协议版本、请求大小和资源归属。版本不兼容返回 HTTP 426。Node 宿主不提供桌面凭据库。原生管道只传递受限环境和当前档案的 CLI Home。请参阅[安全模型](security-model.md)。
+
+## 验证记录
+
+2026-12-28 在 Linux、Node 22.24.0 上使用临时仓库和获授权的主机 CLI 账号实测。模型只收到合成提示。两轮测试先发送随机短码，休眠后重新打开同一提供方会话，在第二轮不提供原码的情况下要求复述。两端均通过，换到另一 CLI Home 时均在入队前拒绝。限额检查只查询现有配额窗口，未主动耗尽账号或制造真实 429。
+
+| 路径 | 真实验证 | 范围 |
+| --- | --- | --- |
+| Codex CLI 0.180.0 | 两轮、命令审批拒绝、插话、中断、额度查询、跨 Home 拒绝 | [App Server](https://developers.openai.com/codex/app-server/) 的 stdio 通道。只读沙箱，审批按需。收到 turn/started 后才能发控制命令 |
+| Claude Code 2.1.358 + Agent SDK 0.3.357 | 两轮、Write 审批拒绝、中断、额度查询、跨 Home 拒绝 | 由 ProcessManager 接管子进程。只开放文件类工具，写入需审批。额度查询使用该版本 SDK 的实验接口 |
+| Chrome 与 HTTPS | 配对、刷新、撤销、移动宽度、终端、代码反馈、宿主重启 | 浏览器使用测试 Agent、真实 SQLite/Git/PTY。HTTPS 在本机回环使用临时证书测试，未做外网或实体手机验证 |
+| 两轮交付 | 工作流、自动提交时序、评审快照、评分、同名产物隔离 | 真实 Git、SQLite 及编排服务，使用测试 CLI |
+| Windows 11 和 WSL2 | 待实机验证 | 路径、账号隔离、启动及进程树清理均未勾选。WSL 使用发行版内的独立 Node 宿主 |
+
+CLI 版本不匹配时关闭对应原生入口，保留桌面 exec 与终端。生产使用前还需核实账号适用的服务条款，参见 [Claude Code 使用说明](https://code.claude.com/docs/en/legal-and-compliance)。保留原有自动提交策略，临时评审快照清理时后台提交可能记录 Git 告警。发生告警请核对对应 Run 的评审与交付状态。
+
+同一 Linux 环境的回归结果如下。
+
+- 234 个 Vitest 文件通过，共 2,767 项通过，3 项跳过。另行开启的两个真实额度探针均通过。
+- Chrome 桌面与移动宽度浏览器测试、HTTPS 配对和撤销、构建、类型检查、格式、Lint、任务文档一致性与 Electron 安全基线均通过。
+- Electron 全套第一次运行通过 26 项。账号切换场景引用了已过期的固定重置时间，改用相对窗口后单独复跑和 Playwright `--last-failed` 均通过。桌面回归在 X11 软件渲染下执行。
+
+### 可复验命令
+
+```bash
+npm run test:web
+npm run test:web:tls
+```
+
+前者要求 Playwright Chromium，已安装 Chrome 时可设置 `TESKRA_WEB_BROWSER=chrome`。后者要求 OpenSSL 和已构建的 Web 产物。两者均不请求模型。
+
+以下命令需要执行主机的真实 CLI 登录。标有 `--live`、`--controls` 的测试会消耗模型额度。后者对临时仓库请求写入并拒绝，随后验证中断。只在获得授权时运行。
+
+```bash
+node scripts/check-web-provider.mjs codex --live
+node scripts/check-web-provider.mjs claude --live
+node scripts/check-web-provider.mjs codex --controls
+node scripts/check-web-provider.mjs claude --controls
+TESKRA_LIVE_QUOTA_TEST=1 npm run test:unit -- apps/desktop/src/main/native/providers/providers.test.ts
+```
