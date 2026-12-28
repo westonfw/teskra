@@ -10,6 +10,19 @@ Teskra 是一个 **Windows-first、Task-first、Agent-first** 的桌面端多 Ag
 
 [Orca 架构对照](docs/orca-architecture-review.md) · [V3 实施方案](docs/teskra-v3-implementation.md) · [Milestone 27 任务](docs/teskra-tasks.md#milestone-27--原生会话与-web-工作台)
 
+使用 Node 22 完成下方依赖安装后，运行 `npm run build:session-lab`，双击生成的
+`dist/session-lab.html` 即可离线打开会话实验室。页面仅在内存中模拟协议，不启动真实
+Agent，刷新后重置。普通桌面构建不包含该页面。
+
+1. 在初始轮输入一条消息按 Enter 排队，再输入另一条按 Ctrl + Enter 插话。
+2. 勾选「模拟下一条消息的回执丢失」，发送后点击「核对回执」，验证事件流没有重复写入。
+3. 点击「断开」后「发起审批」，再「重连」查看补收的事件。
+4. 答复审批后点击「完成本轮」，观察下一轮启动。也可中断当前轮，再手动继续队列。
+
+浏览器自动验证命令为 `npm run test:session-lab`，使用 Playwright Chromium。
+已安装 Chrome 时可设置 `TESKRA_LAB_BROWSER=chrome`。真实 CLI 的离线验证分别见
+[Codex](docs/v3-codex-probe.md) 和 [Claude](docs/v3-claude-probe.md)。
+
 ## 功能特性
 
 - **多 Agent 调度**：Agent Registry + 可插拔 Adapter（Codex / Claude Code 内置），统一启动、输入、取消、恢复；并发限制与 FIFO 队列

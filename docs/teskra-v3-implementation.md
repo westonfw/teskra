@@ -175,3 +175,27 @@
 - [Claude Agent SDK 离线实验](v3-claude-probe.md) 分列 CLI 的本地命令与内存模拟的审批。
 
 先执行 `npm run check:task-docs` 核对任务集合。每个探针和浏览器实验各自记录环境、成功证据和未覆盖项。真实账号验证在独立测试仓库中进行，同一操作记录实际投递次数和回放结果。不得把模拟运行、Linux 实测或 SDK 初始化计为 Windows 实机、真实模型或订阅授权验收。
+
+### 7.1 第一批验证结果（2026-12-28）
+
+| 能力 | Codex CLI 0.180.0 | Claude Code 2.1.358 + Agent SDK 0.3.357 | 接入决定 |
+| --- | --- | --- | --- |
+| 连接与恢复 | stdio 启动、同 Home 恢复、中断轮明细可读，另一空 Home 拒绝恢复 | 同一 Query 执行两条本地命令，换进程后同一会话再次执行两条 | 以主机与账号绑定为前提。提供方历史分页与 Teskra 日志游标独立 |
+| 运行中追加 | 离线重试窗口内接受目标轮 steer，错误 ID 被拒绝 | 两次本地命令有排队生命周期，未验证对活跃推理的插话 | 独立声明排队、插话、中断能力，不以队列事件推断 steer |
+| 完成信号 | 观察到 turn/completed 的状态为 interrupted | 本地命令 result 成功但模型轮数为零 | 必须检查业务状态，不能直接据此结算 Run |
+| 审批 | 未收到真实工具请求 | 用真实 SDK 处理内存注入的提问和拒绝，未执行工具 | 需另测实际工具、迟到答复与超时拒绝 |
+| 账号 | 只验证了空 Home 查找范围 | 没有使用个人账号 | 两端均未验证付费模型。保留现有账号、终端、exec 路径 |
+
+本次 Linux 主机未检测到 Kimi CLI。Kimi 的当前适配器保持原样，未声明原生能力。Windows 11 与 WSL2 尚未实测。
+
+### 7.2 离线实验室
+
+`npm run build:session-lab` 在仓库根目录生成独立的 `dist/session-lab.html`。浏览器直接打开，操作见 [README](../README.md#v3-调研与原型)。实验页只通过 `@teskra/contracts/session-lab` 加载实验契约。模拟器在页面内运行，无生产账号、命令执行、IPC 或服务监听端口。刷新和关闭均清空状态。单个实例最多保留 256 个成功操作，达到上限需重置。重投会比对经校验、去除首尾空白后的内容。
+
+离线浏览器测试覆盖桌面及 375 像素宽布局。勾选丢失回执时，模拟宿主仍接受消息，事件流仍可读。核对时复用原操作 ID，不再新增事件。断开时页面停留在旧游标，模拟服务端可发起审批或结束当前轮。重连按序补收。上述行为只证明同页模拟器的确定性，无法证明进程崩溃、真实网络掉线或多设备传输下的可靠性。
+
+### 7.3 回归记录
+
+- Linux、Node 22.24.0。全量 Vitest 227 个文件，2686 通过、3 跳过。类型检查、ESLint、Prettier、任务对照及桌面构建安全基线通过。
+- `TESKRA_LAB_BROWSER=chrome npm run test:session-lab` 可构建并验证独立页。Playwright 使用离线浏览器上下文，测试界面不依赖开发服务器。
+- Electron 构建目录未包含实验页或实验契约。系统默认 Wayland 会话中两个旧用例在 Workspace 菜单等待元素稳定时超时。切换 X11 后，`env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 npm run test:e2e --workspace @teskra/desktop -- quick-start.spec.ts task-thread.spec.ts` 两项通过，均为软件渲染和 Fake Agent。本次未跑完整 Electron E2E。

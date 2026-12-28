@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict'
+import { URL } from 'node:url'
+import { chromium } from '@playwright/test'
+
+const browser = await chromium.launch({
+  channel: process.env.TESKRA_LAB_BROWSER || undefined,
+  args: ['--disable-gpu'],
+})
+try {
+  const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 800 } })
+  page.setDefaultTimeout(5000)
+  const failures = []
+  page.on('pageerror', (e) => failures.push(e.message))
+  page.on('request', (r) => {
+    if (!r.url().startsWith('file:')) failures.push(r.url())
+  })
+  const click = (name) => page.locator('[data-action="' + name + '"]').click()
+  const cursor = () => page.getByTestId('cursor').textContent()
+  const count = (kind) => page.locator('[data-kind="' + kind + '"]').count()
+  const message = page.getByLabel('消息', { exact: true })
+  await page.goto(new URL('../dist/session-lab.html', import.meta.url).href)
+  assert.deepEqual(failures, [])
+  assert.equal(await cursor(), '2')
+  await message.fill('排队测试')
+  await message.press('Enter')
+  await page.getByRole('checkbox').check()
+  await message.fill('追加测试')
+  await message.press('Control+Enter')
+  assert.equal(await count('queued'), 1)
+  assert.equal(await count('steer'), 1)
+  const before = await cursor()
+  await page.getByRole('button', { name: '核对回执' }).click()
+  assert.equal(await page.getByText('已取回原回执，未重复投递。').count(), 1)
+  assert.equal(await cursor(), before)
+  await click('disconnect')
+  await click('ask')
+  assert.equal(await cursor(), before)
+  assert.equal(await message.isDisabled(), true)
+  await click('reconnect')
+  await click('deny')
+  assert.equal(await count('answered'), 1)
+  if (process.env.TESKRA_LAB_SCREENSHOTS) await page.screenshot({ path: 'dist/session-lab.png' })
+  await click('complete')
+  assert.equal(await count('started'), 2)
+  assert.equal(await count('user'), 2)
+  await message.fill('等待恢复')
+  await click('send')
+  await click('interrupt')
+  await click('resume')
+  assert.equal(await count('started'), 3)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await click('ask')
+  if (process.env.TESKRA_LAB_SCREENSHOTS)
+    await page.screenshot({ path: 'dist/session-lab-mobile.png', fullPage: true })
+  await click('allow')
+  await click('complete')
+  assert.equal(await count('answered'), 2)
+  assert.ok(await page.locator('html').evaluate((root) => root.scrollWidth <= root.clientWidth))
+  await click('reset')
+  assert.equal(await cursor(), '0')
+  assert.deepEqual(failures, [])
+  console.log('Session lab offline browser smoke passed.')
+} finally {
+  await browser.close()
+}

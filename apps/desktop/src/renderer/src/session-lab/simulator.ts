@@ -1,12 +1,12 @@
+import type { IpcResult } from '@teskra/contracts'
 import {
   labCommandSchema,
   labCursorSchema,
   labSignalSchema,
-  type IpcResult,
   type LabCommand,
   type LabCursor,
   type LabSignal,
-} from '@teskra/contracts'
+} from '@teskra/contracts/session-lab'
 
 type Kind =
   | 'user'
@@ -41,6 +41,7 @@ function reject(
 // corresponding receipt are committed together before control returns.
 // Provider acceptance is instantaneous here. This is NOT a durable outbox.
 export function createSimulator(scope: Pick<LabCursor, 'sessionId' | 'epoch'>, canSteer = true) {
+  const { sessionId, epoch } = scope
   const history: LabEvent[] = []
   const receipts = new Map<string, { payload: string; receipt: Receipt }>()
   const queue: string[] = []
@@ -50,10 +51,17 @@ export function createSimulator(scope: Pick<LabCursor, 'sessionId' | 'epoch'>, c
   let turns = 0
 
   const belongs = (input: Pick<LabCursor, 'sessionId' | 'epoch'>) =>
-    input.sessionId === scope.sessionId && input.epoch === scope.epoch
+    input.sessionId === sessionId && input.epoch === epoch
 
   function emit(kind: Kind, text: string) {
-    history.push(Object.freeze({ seq: history.length + 1, kind, turnId, text }))
+    history.push(
+      Object.freeze({
+        seq: history.length + 1,
+        kind,
+        turnId: kind === 'queued' ? null : turnId,
+        text,
+      }),
+    )
   }
   function start(text: string) {
     turnId = 'T' + String(++turns)

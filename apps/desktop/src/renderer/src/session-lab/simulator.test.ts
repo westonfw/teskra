@@ -81,6 +81,16 @@ describe('native session simulator', () => {
     expect(host.command(reply).ok).toBe(false)
     expect(host.read().turnId).toBe('T2')
   })
+  it('binds history to the original session even when the caller reuses its scope object', () => {
+    const mutable = { ...scope }
+    const host = createSimulator(mutable)
+    expect(host.command(send).ok).toBe(true)
+    mutable.sessionId = 'other'
+    mutable.epoch++
+    expect(host.read({ ...mutable, seq: 0 }).ok).toBe(false)
+    expect(host.read({ ...scope, seq: 0 })).toMatchObject({ ok: true, data: { cursor: 2 } })
+  })
+
   it('never replays into another session or epoch and rejects future cursors', () => {
     const host = createSimulator(scope)
     for (const patch of [{ epoch: 2 }, { sessionId: 'elsewhere' }, { seq: 1 }]) {
