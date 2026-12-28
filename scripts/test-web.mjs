@@ -1,0 +1,148 @@
+// Invoked only by the temporary Web host harness. No real provider or personal CLI home.
+import assert from 'node:assert/strict'
+import { URL } from 'node:url'
+import { chromium, expect } from '@playwright/test'
+
+const action = (page, name) => page.locator('[data-action="' + name + '"]')
+const message = (page) => page.getByLabel('消息', { exact: true })
+const timeout = 15000
+const visible = (locator) => expect(locator).toBeVisible({ timeout })
+const clip = async (page) =>
+  assert.ok(
+    await page.locator('html').evaluate((root) => root.scrollWidth <= root.clientWidth),
+    'Workspace exceeds viewport',
+  )
+
+async function authorize(page, url, code) {
+  await page.goto(url)
+  await page.getByLabel('配对码', { exact: true }).fill(code)
+  await action(page, 'pair').click()
+  await visible(page.locator('.bench'))
+  assert.equal(page.url().includes(code), false)
+  assert.equal(
+    await page.evaluate(
+      (value) =>
+        [
+          globalThis.document.cookie,
+          JSON.stringify(globalThis.localStorage),
+          JSON.stringify(globalThis.sessionStorage),
+        ].some((s) => s.includes(value)),
+      code,
+    ),
+    false,
+  )
+}
+
+export async function testWeb({ url, code, pair, revoke, restart }) {
+  const failures = []
+  const browser = await chromium.launch({
+    channel: process.env.TESKRA_WEB_BROWSER || process.env.TESKRA_LAB_BROWSER || undefined,
+    args: ['--disable-gpu'],
+  })
+  try {
+    const controller = await browser.newContext({ viewport: { width: 1360, height: 850 } })
+    const observer = await browser.newContext({ viewport: { width: 375, height: 812 } })
+    for (const context of [controller, observer]) {
+      context.setDefaultTimeout(timeout)
+      context.on('page', (page) => page.on('pageerror', (e) => failures.push(e.message)))
+    }
+
+    const first = await controller.newPage()
+    await authorize(first, url, code)
+    await action(first, 'new').click()
+    await first.locator('.selectors select').first().selectOption({ label: 'Test Agent' })
+    await message(first).fill('审批后检查文档')
+    await action(first, 'create').click()
+    await visible(action(first, 'allow'))
+    await message(first).fill('核对登录流程')
+    await message(first).press('Enter')
+    await visible(first.locator('.queue').getByText('核对登录流程', { exact: true }))
+    if (process.env.TESKRA_WEB_SCREENSHOT)
+      await first.screenshot({ path: process.env.TESKRA_WEB_SCREENSHOT })
+    const cursor = await first.getByTestId('cursor').textContent()
+    await first.reload()
+    await visible(action(first, 'allow'))
+    await expect(first.locator('.queue li')).toHaveCount(1)
+    assert.equal(await first.getByTestId('cursor').textContent(), cursor)
+
+    const reader = await observer.newPage()
+    const readerCode = await pair('read')
+    await authorize(reader, url, readerCode)
+    await visible(reader.locator('div.approval'))
+    for (const write of ['allow', 'deny', 'send', 'new', 'interrupt'])
+      await expect(action(reader, write)).toHaveCount(0)
+    await clip(reader)
+    await revoke(readerCode)
+    await visible(reader.getByLabel('配对码', { exact: true }))
+    await expect(reader.locator('.transcript')).toHaveCount(0)
+    await observer.close()
+
+    // The host still owns the pending turn when the last tab closes.
+    await first.close()
+    const page = await controller.newPage()
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.goto(url)
+    await visible(action(page, 'allow'))
+    await clip(page)
+    await action(page, 'allow').click()
+    for (const text of ['收到：审批后检查文档', '收到：核对登录流程']) {
+      await visible(page.getByText(text, { exact: true }))
+    }
+    await expect(page.locator('[data-kind="user"]')).toHaveCount(2)
+    await expect(page.locator('.queue li')).toHaveCount(0)
+    await clip(page)
+    await page.setViewportSize({ width: 1360, height: 850 })
+
+    await action(page, 'files').click()
+    await page.locator('.explorer').getByText('README.md', { exact: true }).click()
+    await page.locator('[data-line="1"]').click()
+    await page.getByLabel('行级反馈').fill('请补充分支说明')
+    await action(page, 'feedback').click()
+    await visible(page.getByText('反馈已发送至当前会话。', { exact: true }))
+    await visible(page.locator('[data-kind="completed"]').nth(2))
+    await action(page, 'diff').click()
+    await visible(page.locator('.preflight summary'))
+
+    await action(page, 'terminal').click()
+    await action(page, 'claim').click()
+    await visible(action(page, 'release'))
+    const input = page.locator('.terminal-mount textarea')
+    await input.focus()
+    const received = page.waitForResponse(async (r) => {
+      if (new URL(r.url()).pathname !== '/api/terminal' || !r.ok()) return false
+      const result = await r.json()
+      return result.ok && result.data.data.includes('teskra-web-test')
+    })
+    await page.keyboard.insertText('echo teskra-web-test')
+    await page.keyboard.press('Enter')
+    await received
+    await action(page, 'release').click()
+    await visible(action(page, 'claim'))
+    await action(page, 'chat').click()
+    await clip(page)
+    const history = await page
+      .locator('.transcript [data-seq]')
+      .evaluateAll((items) => items.map((el) => [el.dataset.seq, el.textContent]))
+    assert.equal(new Set(history.map(([seq]) => seq)).size, history.length)
+    await page.close()
+
+    const newCode = await restart()
+    const restored = await controller.newPage()
+    await authorize(restored, url, newCode)
+    await visible(restored.locator('[data-kind="completed"]').nth(2))
+    assert.deepEqual(
+      await restored
+        .locator('.transcript [data-seq]')
+        .evaluateAll((items) => items.map((el) => [el.dataset.seq, el.textContent])),
+      history,
+    )
+    await action(restored, 'logout').click()
+    await visible(restored.getByLabel('配对码', { exact: true }))
+    assert.deepEqual(failures, [])
+    console.log(
+      'Web browser tests passed for pairing, approvals, queue, replay, review, terminal, revocation and restart.',
+    )
+  } finally {
+    await browser.close()
+  }
+}

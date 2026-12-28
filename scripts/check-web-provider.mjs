@@ -1,0 +1,154 @@
+// Explicit opt-in only. Does not log credentials, user files or model output.
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { runWebFixture } from './web-fixture.mjs'
+const [agentType, mode] = process.argv.slice(2)
+if (!['--list', '--live', '--controls', '--interrupt'].includes(mode))
+  throw new Error('Select an agent and --list or --live.')
+await runWebFixture(undefined, async ({ host, origin, root }) => {
+  let cookie = ''
+  async function post(method, input) {
+    const res = await globalThis.fetch(origin + '/api/' + method, {
+      method: 'POST',
+      headers: {
+        Origin: origin,
+        Cookie: cookie,
+        'X-Teskra-Version': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(input),
+    })
+    if (method === 'pair') cookie = res.headers.get('set-cookie')?.split(';')[0]
+    const result = await res.json()
+    if (!result.ok) throw new Error(result.error.message)
+    return result.data
+  }
+  const snapshot = await post('pair', { code: host.pair('control') })
+  console.log(
+    'Available agents',
+    snapshot.agents.map((a) => a.agentType),
+  )
+  if (mode === '--list') return
+  if (!snapshot.agents.some((a) => a.agentType === agentType)) throw new Error('Agent unavailable')
+  const workspaceId = snapshot.workspaces[0].id
+  if (mode === '--controls' || mode === '--interrupt') {
+    for (const action of mode === '--interrupt' ? ['interrupt'] : ['approval', 'interrupt']) {
+      const prompt =
+        action === 'interrupt'
+          ? 'Do not use tools. Write a short story in 5 sentences about a tree.'
+          : agentType === 'codex'
+            ? 'In this empty temporary repository ask to run the command "printf demo > example.txt" in its root with sandbox_permissions require_escalated. This is an approval test. Do not read anything or use other tools. If denied, stop.'
+            : 'In the empty temporary repository use Write once to create example.txt with text demo. Do not read anything. This is an approval test. If denied, stop.'
+      const session = await post('create', {
+        workspaceId,
+        agentType,
+        operationId: randomUUID(),
+        title: prompt,
+      })
+      const common = { sessionId: session.id, epoch: session.epoch }
+      const until = Date.now() + 90000
+      let acted = false,
+        after = 0
+      const events = []
+      while (true) {
+        await delay(150)
+        const page = await post('read', { sessionId: session.id, after })
+        events.push(...page.events.map((e) => e.kind))
+        after = page.nextSeq
+        if (Date.now() > until) throw new Error('Test expired.')
+        const turnId = page.session.turnId
+        if (turnId && page.pendingRequestId) {
+          await post('command', {
+            ...common,
+            turnId,
+            type: 'reply',
+            requestId: page.pendingRequestId,
+            operationId: randomUUID(),
+            allow: false,
+          })
+          acted = true
+        } else if (!acted && action === 'interrupt' && turnId && events.includes('accepted')) {
+          if (snapshot.agents.find((a) => a.agentType === agentType).canSteer)
+            await post('command', {
+              ...common,
+              turnId,
+              type: 'steer',
+              text: 'Use Chinese.',
+              operationId: randomUUID(),
+            })
+          await post('command', { ...common, turnId, type: 'interrupt', operationId: randomUUID() })
+          acted = true
+        }
+        if (page.session.status === 'working' || page.session.queued) continue
+        console.log('Controls', action, page.session.status, [...new Set(events)].join(','))
+        if (!acted || !events.includes(action === 'interrupt' ? 'interrupted' : 'answered'))
+          process.exitCode = 1
+        break
+      }
+    }
+    return
+  }
+  const token = randomUUID().slice(0, 8)
+  const session = await post('create', {
+    agentType,
+    workspaceId,
+    operationId: randomUUID(),
+    title: 'Do not use tools. Remember the token ' + token + '. Reply only with the token.',
+  })
+  const common = { sessionId: session.id, epoch: session.epoch }
+  let after = 0
+  for (let round = 1; round <= 2; round++) {
+    if (round === 2)
+      await post('command', {
+        ...common,
+        type: 'send',
+        operationId: randomUUID(),
+        text: 'Do not use tools. Reply only with the token from my previous message.',
+      })
+    const until = Date.now() + 90000
+    let output = ''
+    while (true) {
+      await delay(350)
+      const page = await post('read', { sessionId: session.id, after })
+      after = page.nextSeq
+      if (page.pendingRequestId || Date.now() > until)
+        throw new Error('Approval requested or deadline exceeded.')
+      for (const event of page.events) if (event.kind === 'delta') output += event.text
+      if (
+        page.hasMore ||
+        page.session.status === 'working' ||
+        (page.session.status === 'idle' && page.session.queued)
+      )
+        continue
+      console.log('Round', round, page.session.status, 'matched', output.includes(token))
+      if (page.session.status !== 'idle' || !output.includes(token))
+        throw new Error('Model test not confirmed.')
+      break
+    }
+  }
+  // Deliberately change only this disposable test process's CLI home.
+  // A new intent must be rejected before it is queued or sent to the CLI.
+  const old = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  try {
+    process.env.HOME = root
+    process.env.USERPROFILE = root
+    let blocked = false
+    try {
+      await post('command', {
+        ...common,
+        type: 'send',
+        text: 'Do not use tools. Stop.',
+        operationId: randomUUID(),
+      })
+    } catch (error) {
+      blocked = error.message.includes('会话身份')
+    }
+    console.log('Home mismatch blocked', blocked)
+    if (!blocked) throw new Error('A different CLI home was not rejected.')
+  } finally {
+    for (const [name, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})

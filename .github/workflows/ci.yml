@@ -95,6 +95,14 @@ jobs:
           npm run pack --workspace @teskra/desktop
           node scripts/smoke-packaged-artifact.mjs
 
+      - name: Web host, browser and HTTPS smoke (TASK-155/158)
+        if: runner.os == 'Linux'
+        env:
+          TESKRA_WEB_BROWSER: chrome
+        run: |
+          npm run test:web
+          npm run test:web:tls
+
   # TASK-076 — Electron E2E (Playwright _electron API). Kept as a separate,
   # non-gating job until the suite is verified on a real Windows runner; the
   # existing build job above remains the untouched merge gate.
