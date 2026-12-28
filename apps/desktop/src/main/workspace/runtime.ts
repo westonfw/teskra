@@ -497,3 +497,10 @@ export function createWorkspaceRuntime(
       })
   }
 }
+
+/** Native execution on the Web host. WSL on Windows runs its own Node host. */
+export function hostWorkspaceRef(platform = process.platform): WorkspaceRuntimeRef {
+  return platform === 'win32'
+    ? { kind: 'windows' }
+    : { kind: 'wsl', distro: process.env['WSL_DISTRO_NAME'] ?? 'local' }
+}

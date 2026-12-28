@@ -131,7 +131,12 @@ export interface AgentManager {
   dispose(): Promise<void>
 }
 
+type ExecutionSlot = Pick<AgentRun, 'workspaceId' | 'agentType' | 'accountProfileId'>
+
 export interface AgentManagerDeps {
+  /** Native turns occupy execution slots only while their adapter is running. */
+  readonly nativeSlots?: ReadonlyMap<string, ExecutionSlot>
+  readonly onQueueReady?: (advance: () => void) => void
   readonly registry: AgentRegistry
   readonly adapters: readonly CodingAgentAdapter[]
   readonly runs: AgentRunRepository
@@ -373,8 +378,8 @@ function worktreeRunConflict(
  * legacy run without a profile (§46.1: only `maxRunsPerAgent` applies) or the
  * profile row is gone / sets no limit.
  */
-function hasCapacity(
-  runs: readonly AgentRun[],
+export function hasRunCapacity(
+  runs: readonly ExecutionSlot[],
   candidate: { workspaceId: string; agentType: string; accountProfileId?: string | undefined },
   policy: ConcurrencyConfig,
   profileMaxConcurrentRuns?: number,
@@ -990,6 +995,13 @@ export function createAgentManager(deps: AgentManagerDeps): AgentManager {
     deps.events.emit('agent.started', { runId: request.runId })
     return { ok: true, data: running.data }
   }
+
+  const hasCapacity = (
+    runs: readonly AgentRun[],
+    candidate: ExecutionSlot,
+    policy: ConcurrencyConfig,
+    limit?: number,
+  ) => hasRunCapacity([...runs, ...(deps.nativeSlots?.values() ?? [])], candidate, policy, limit)
 
   const advanceQueue = async (): Promise<void> => {
     if (advancingQueue) {
@@ -1777,6 +1789,7 @@ export function createAgentManager(deps: AgentManagerDeps): AgentManager {
     return settleFailedStop(settled.data, classification)
   }
 
+  deps.onQueueReady?.(scheduleQueueAdvance)
   const manager: AgentManager = {
     async start(request) {
       const definition = deps.registry.get(request.agentType)

@@ -94,5 +94,40 @@ export function openDatabase(paths: TeskraPaths): IpcResult<TeskraDatabase> {
   if (!dbPath.ok) {
     return dbPath
   }
-  return openDatabaseFile(dbPath.data)
+  // A separate SQLite file keeps the lifetime lock independent of WAL and
+  // migrations. The OS releases it even when the owning process crashes.
+  let owner: Database.Database | undefined
+  try {
+    owner = new Database(dbPath.data + '.owner', { timeout: 0 })
+    owner.exec('BEGIN EXCLUSIVE')
+  } catch (cause) {
+    owner?.close()
+    return {
+      ok: false,
+      error: toPublicError(
+        dbError(
+          'Cannot acquire exclusive access to TESKRA_HOME. Close the other Teskra host first.',
+          'runtime owner lock',
+          cause,
+        ),
+      ),
+    }
+  }
+  const lease = owner
+  const opened = openDatabaseFile(dbPath.data)
+  if (!opened.ok) {
+    lease.close()
+    return opened
+  }
+  return {
+    ok: true,
+    data: {
+      ...opened.data,
+      close() {
+        const result = opened.data.close()
+        if (result.ok && lease.open) lease.close()
+        return result
+      },
+    },
+  }
 }

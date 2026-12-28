@@ -105,3 +105,11 @@ describe('openDatabase (TASK-005)', () => {
     }
   })
 })
+
+it('excludes a second host before migration and releases ownership on close', () => {
+  const paths = createTeskraPaths({ TESKRA_HOME: makeTempHome() })
+  const first = open(paths)
+  expect(openDatabase(paths).ok).toBe(false)
+  first.close()
+  expect(open(paths).connection.open).toBe(true)
+})
