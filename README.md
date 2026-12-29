@@ -2,9 +2,9 @@
 
 **Orchestrate your coding agents.**
 
-Teskra 是一个 **Windows-first、Task-first、Agent-first** 的多 Agent 编码工作台，提供 Electron 桌面端和个人 Web 宿主，在同一个 GUI 内统一调度 Codex CLI、Claude Code 等 Coding Agent，并提供 Workspace、PTY Terminal、Git Worktree 隔离、Review、Crash Recovery 与 Workflow 编排能力。
+Teskra 是一个自托管的多 Agent 编程工作台。通过浏览器连接执行主机，使用 Codex CLI、Claude Code 等工具进行对话、开发任务和团队协作。
 
-![Home Dashboard](docs/screenshots/home.png)
+**当前以 Web 为唯一前端开发主线。** 旧 Electron 界面已冻结，源码保留。Web 核心流程完善后，客户端将复用同一套页面并支持连接本机或远程服务。详见 [Web 与客户端统一计划](docs/web-first.md)。
 
 ## 启动 Web 工作台
 
@@ -23,7 +23,9 @@ Git 项目可以用独立工作树并行开发。普通文件夹可以直接开�
 
 已提交且在命名分支上的 Git 项目可以在「会话」「任务」「团队」之间切换。选择「任务」后输入目标即可开始，验收标准可留空，默认由 AI 根据改动选择或编写测试。需要固定命令或跳过测试时展开「高级设置」。选择「团队」可让负责人先拆分目标，确认分工后在独立工作树并行开发。目标下方的「当前进度」显示谁在执行、正在做什么、最近活动时间和等待原因。默认在多个子任务通过后进行集成检查，最后由你核对结果并逐项确认合并。详见 [任务与团队示例](docs/web-host.md#任务与团队)。
 
-**升级提醒**　首次启动会迁移至数据库版本 025。与桌面端共用数据目录时请同步更新两端，旧版客户端无法打开升级后的数据库。
+想先排队、稍后开发时，在「会话 → 收件箱」创建任务、确认验收标准，按需选择评审工具并手动开始执行。详见 [收件箱](docs/web-host.md#收件箱)。
+
+**升级提醒**　首次启动会迁移至数据库版本 025。升级前请备份数据，旧版客户端可能无法打开升级后的数据库。试用时可将 `TESKRA_HOME` 指向独立目录。
 
 ## V3 调研与原型
 
@@ -42,99 +44,36 @@ Agent，刷新后重置。普通桌面构建不包含该页面。
 已安装 Chrome 时可设置 `TESKRA_LAB_BROWSER=chrome`。真实 CLI 的离线验证分别见
 [Codex](docs/v3-codex-probe.md) 和 [Claude](docs/v3-claude-probe.md)。
 
-## 功能特性
+## 开发与构建
 
-- **多 Agent 调度**：Agent Registry + 可插拔 Adapter（Codex / Claude Code 内置），统一启动、输入、取消、恢复；并发限制与 FIFO 队列
-- **Git Worktree 隔离**：每个 Run 独立 worktree（`agent/<taskId>/<agentId>/<runId>` 分支命名），Merge Preflight 八项检查，冲突现场完整保留，Reviewer 三档隔离（shared-readonly / worktree-readonly / disposable-snapshot）
-- **Task → Workflow 编排**：验收标准（Acceptance Criteria）多版本管理；默认全流程 Implement → Test → Review → Criteria Gate，Iterate 双安全帽（每版本 3 轮 / 总计 8 轮）防止无限循环
-- **Review 体系**：多 Reviewer 并行编排（互相不可见对方结果）、按严重级聚合（1 个 critical 即阻断，非多数投票）、逐条 Criterion 三态评审（pass / fail / unknown）
-- **权限与审计**：ADR-0002 三层机制——策略下发（翻译成各 Agent CLI 自己的审批机制）+ 环境隔离 + 事后审计（命令风险五级分类，不伪造"执行前拦截"）
-- **Crash Recovery**：状态对账（Reconciliation）、中断 Run 恢复（原生会话恢复 / 上下文注入新会话）、Retention GC（dry-run / 可取消 / 可审计）、Recovery Center 统一入口
-- **安全**：`contextIsolation` / `sandbox` / `nodeIntegration: false` 安全基线（CI 断言）；Credential Store（safeStorage）保存敏感 env，不明文落盘
+在仓库根目录使用 Node 22 和 npm。原生模块需要可用的预编译包或本机编译工具链。Windows 可使用 PowerShell 或 cmd，WSL2 内启动时使用 Linux 路径。
 
-![Agent Run 详情](docs/screenshots/run-detail.png)
-![Doctor 诊断](docs/screenshots/doctor.png)
+| 命令 | 用途 |
+| --- | --- |
+| `npm ci` | 根据锁文件安装依赖，保留 Node 原生模块的安装脚本 |
+| `npm run dev` | 重新构建 Web 前端与宿主并启动，支持 `-- --root "D:\Projects"` 等参数 |
+| `npm run web` | 使用已有构建启动，缺少产物时先构建 |
+| `npm run build` | 构建 Web 页面和 Node 服务，不启动进程 |
+| `npm run typecheck` | 检查 Web、服务端和共享包的类型 |
+| `npm run lint`、`npm run format:check` | 静态分析和格式检查 |
+| `npm run test:unit`、`npm run test:e2e`、`npm run test:security` | Web 与共享模块、浏览器、HTTPS 和设备授权验证 |
 
-## 快速开始
+更新代码后重启开发服务使更改生效。已经从旧桌面环境安装过依赖且遇到原生模块加载错误时，在独立检出中重新执行 `npm ci`。旧客户端维护工具见 [历史发布说明](docs/release.md)。
 
-要求：
-
-- **Node 22 LTS**（`engine-strict` 强制；用 `.nvmrc` 切换：`nvm use`）
-- **Windows 11 + WSL2**（Windows-first，允许在 WSL2/Linux 上开发）
-- **Windows 上还需要 C++ 桌面开发工具链**（Visual Studio Build Tools）：`npm ci` 会从源码编译
-  `node-pty` native module。注意 `node-pty` 的 gyp 配置强制开启 Spectre 缓解，因此除了
-  "使用 C++ 的桌面开发"工作负荷外，还必须在 VS Installer →「单个组件」中勾选
-  **"MSVC … C++ x64/x86 Spectre 缓解库（最新）"**，否则编译报 `MSB8040` 失败。
-
-### Windows（cmd）
-
-```cmd
-:: 先清除两个已知致命的环境变量（仅当前窗口生效；若为全局残留建议直接从系统环境变量中删除）
-set "ELECTRON_RUN_AS_NODE="
-set "NoDefaultCurrentDirectoryInExePath="
-
-npm ci
-npm run dev
-```
-
-### Windows（PowerShell）
-
-```powershell
-Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-Remove-Item Env:NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
-
-npm ci
-npm run dev
-```
-
-### Windows（Git Bash）
-
-```bash
-unset ELECTRON_RUN_AS_NODE NoDefaultCurrentDirectoryInExePath
-npm ci
-npm run dev
-```
-
-### WSL2 / Linux
-
-```bash
-npm ci                # 不要用 npm install；postinstall 会下载 Electron 并编译 native modules
-npm run dev
-```
-
-> 提示：在 VS Code 内嵌终端（含 Remote/WSL）里运行时，VS Code Server 会注入
-> `ELECTRON_RUN_AS_NODE=1`，仍需先 `unset` 它再启动。
-
-两个环境变量为什么会致命：
-
-- **`ELECTRON_RUN_AS_NODE=1`**：强制 electron.exe 以纯 Node 模式运行，主进程报
-  `Cannot read properties of undefined (reading 'setPath')` 后退出。
-- **`NoDefaultCurrentDirectoryInExePath=1`**：安全加固项，会让 cmd 不在当前目录查找批处理文件，
-  导致 node-pty 编译时 winpty 的 `GetCommitHash.bat` 报 "is not recognized"。
-
-```bash
-npm run typecheck     # TypeScript
-npm run lint          # ESLint
-npm run test:unit     # Vitest 单元测试
-npm run test:e2e      # Playwright Electron E2E
-npm run test:security # Electron 安全基线断言
-npm run release       # 打包发布（版本注入 + checksum + release notes）
-```
+Windows 从源码编译 node-pty 时需要 Visual Studio C++ 桌面开发工具链。遇到 `MSB8040` 可检查 MSVC 对应版本的 x64/x86 Spectre 缓解库。
 
 ## 架构
 
 ```text
-Renderer (React + antd + Zustand)
-  → Preload (contextBridge, window.teskra)
-    → Electron Main
-      → Teskra Runtime（AgentManager / ProcessManager / WorktreeManager /
-         WorkflowEngine / PermissionManager / MemoryManager / EventBus / SQLite）
+Web UI（React + Ant Design + Zustand）
+  → HTTP / SSE（同源、设备配对、角色校验）
+    → Node.js Server
+      → Teskra Runtime（Agent、Git、终端、工作流、权限、SQLite）
 ```
 
-- npm workspaces monorepo：`apps/desktop` + `packages/contracts`（跨进程类型 + Zod Schema）+ `packages/shared`（纯函数）
-- 统一错误模型：IPC 永不抛异常，一律返回 `IpcResult<T>`
-- 所有进程调用经 ProcessManager / CommandRunner；所有路径经 paths 模块（数据根 `~/.teskra/`）
-- Agent 协作走 **Handoff 文件契约**（`TESKRA_HANDOFF_PATH`，Zod 校验），不解析 stdout
+- Web 和 Runtime 源码暂时位于 `apps/desktop`，公共协议与纯函数位于 `packages/contracts` 和 `packages/shared`。
+- 所有进程调用经 ProcessManager 或 CommandRunner。数据根默认为 `~/.teskra/`，支持 `TESKRA_HOME`。
+- Agent 交付使用 Handoff 文件契约，经 Zod 校验。状态和操作结果保存在执行主机。
 
 ## 文档
 

@@ -7,16 +7,11 @@
 
 **Teskra — Multi-Agent Coding Workbench**，一句话定位：**Orchestrate your coding agents.**
 
-Teskra 是一个 **Windows-first、Task-first、Agent-first** 的桌面端多 Agent 编码工作台（Electron 应用），
-用于在同一个 GUI 内统一调度 Codex CLI、Claude Code 等 Coding Agent，并提供 Workspace、
-PTY Terminal、Git Worktree 隔离、Review、Crash Recovery 与 Workflow 编排能力。
+Teskra 以 Web 为开发主线，面向 Windows 11、WSL2 和 Linux 执行主机。在一个工作台中统一调度 Codex CLI、Claude Code 等工具，支持会话、任务、团队、终端、工作树、评审与恢复。
 
-**当前仓库状态：TASK-001～140 的功能主体均已实现并有测试覆盖（Milestone 25 / 26 已实施，
-TASK-132 的 1 项 `[Windows 验证]` 按规则保留未勾，见 Milestone 25 验证记录）。** npm workspaces
-monorepo（`apps/desktop` + `packages/contracts` + `packages/shared`），Electron +
-React + TypeScript + electron-vite 可构建可打包；main 进程约 60 个模块（Agent /
-Process / Terminal / Workspace / Git / Workflow / Permission / Memory / Recovery /
-DB 等）齐备，Vitest 单测 2600+ 用例，Playwright E2E 已接入 CI（暂非门禁）。
+**当前执行约定（ADR-0019）**：冻结原 Electron 界面，不新增桌面功能，不运行 Electron 构建、测试、打包或发布。先完成 Web 核心流程，再分离 Web、Server、Runtime，之后客户端与浏览器共用前端和服务协议。客户端未来可连接本机或远程主机。保留旧源码，未到统一阶段不得删除桌面端。历史桌面任务中的测试与发布步骤在冻结期暂停。
+
+Web 前端在 `apps/desktop/src/renderer/src/web/`，服务端在 `apps/desktop/src/main/web/`。原生会话、终端渲染器、Git、数据库等共享模块仍可按 Web 需求维护。网页只能使用同源 Web API，不得依赖 `window.teskra` 或 Electron。维护前请读 [Web 与客户端统一计划](docs/web-first.md) 和 [Web 宿主说明](docs/web-host.md)。
 
 **不要把本仓库当成空骨架**：新增功能前先读对应模块的现有实现与测试，不要重建已有能力。
 
@@ -27,8 +22,10 @@ DB 等）齐备，Vitest 单测 2600+ 用例，Playwright E2E 已接入 CI（暂
 
 ```text
 docs/
+├─ web-first.md                      # 当前开发顺序和客户端统一条件
+├─ web-host.md                       # Web 使用、授权和验证记录
 ├─ teskra-implementation-plan-v2.md   # 总体实现方案（V2）
-├─ teskra-tasks.md                    # TASK 编号与验收标准的唯一权威（TASK-001～140）
+├─ teskra-tasks.md                    # TASK 编号与验收标准的唯一权威
 ├─ code-review-2026-09-12.md          # 全量 Code Review 结论与待修项清单
 ├─ code-review-2026-09-21.md          # Milestone 24 Code Review（多账号）
 ├─ teskra-multi-account-subscription-implementation.md   # Milestone 24 设计文档（TASK-094~118）
@@ -77,7 +74,7 @@ docs/decisions/             = 已裁决的架构问题
    `TESKRA_ARTIFACT_DIR` 环境变量传递路径，Agent 写文件，Zod 校验，失败不阻塞 Run。
 3. **数据根目录统一 `~/.teskra/`**（ADR-0003），不使用 `app.getPath("userData")`；
    支持 `TESKRA_HOME` 环境变量覆盖；worktree 放 `~/.teskra/worktrees/<workspaceId>/<runId>/`。
-4. **`better-sqlite3` 与 `node-pty` 都是 native module**，均需按 Electron ABI rebuild。
+4. **`better-sqlite3` 与 `node-pty` 都是 native module**，Web 使用 Node ABI；旧客户端专用的 Electron ABI 重建仅限独立维护环境。
 5. **`sandbox: true` 下 preload 不能 `require` 任意 npm 包**，contracts / zod 必须打进 preload bundle。
 6. **配置分两层**（ADR-0005）：`config.json`（JSON，Settings UI 回写）与
    `<repo>/.teskra/workflows/`（纯手写的 Workflow 定义）。不存在 `teskra.yaml`。
@@ -99,14 +96,14 @@ docs/decisions/             = 已裁决的架构问题
 ## 技术栈与工具链基线（计划，强制固定）
 
 ```text
-桌面框架   Electron
+当前入口   React Web + Node.js Web 宿主（旧 Electron 冻结）
 前端       React + TypeScript + Vite/electron-vite + Ant Design + Zustand
 终端       xterm.js + node-pty
 数据库     SQLite (better-sqlite3)
 Git        git CLI（经 CommandRunner 调用；未引入 simple-git）
 校验       zod
 日志       pino
-IPC        Electron contextBridge + ipcMain/ipcRenderer
+通信       同源 HTTP + SSE（旧桌面 IPC 保留）
 测试       Vitest（单元）+ Playwright（E2E）
 ```
 
@@ -119,39 +116,23 @@ IPC        Electron contextBridge + ipcMain/ipcRenderer
 
 ## 构建与测试命令
 
-> 以下命令均已可用。开发前请切到 Node 22
-> （仓库含 `.nvmrc`，`nvm use` 即可；`engine-strict` 会拒绝其它版本）：
+开发前切换至 Node 22（仓库含 `.nvmrc`）。默认命令只涉及 Web 与共享功能。验证命令是否执行以用户当前指示为准。
 
 ```bash
-npm ci                # 安装（CI 与本机一致，不用 npm install）
-npm run dev           # 启动 Electron 开发模式
-npm run typecheck     # TypeScript 检查
+npm ci                # 安装 Node 运行依赖，保留原生模块安装脚本
+npm run dev           # 重建 Web 并启动服务
+npm run web           # 复用已有产物，缺失时首次构建
+npm run build         # 构建网页和 Node 宿主
+npm run typecheck     # Web、Server、Runtime 与共享包
 npm run lint          # ESLint
 npm run format        # Prettier 写入
-npm run format:check  # Prettier 检查（CI 必过门禁，提交前先跑 npm run format）
-npm run test:unit     # Vitest 单元测试
-npm run test:e2e      # 构建 + Playwright Electron E2E（TASK-076，apps/desktop/e2e/）
-npm run test:security # 构建 + Electron 安全基线断言（TASK-002，scripts/assert-security-baseline.mjs）
-npm run build         # 构建
-npm run dist          # 构建 + electron-builder 打包（TASK-072；apps/desktop/electron-builder.yml）
-                      # Windows 产出 NSIS installer + portable exe；--dir 快速验证见 apps/desktop 的 pack 脚本
-npm run release       # 发布编排（TASK-073，scripts/release.mjs）：build → sign（需 CSC_LINK/
-                      # CSC_KEY_PASSWORD，缺失则警告并产出未签名产物）→ package → checksum →
-                      # release notes；完整流程见 docs/release.md，CI 见 .github/workflows/release.yml
+npm run format:check  # Prettier 检查
+npm run test:unit     # Web 与共享模块 Vitest
+npm run test:e2e      # Web 浏览器流程
+npm run test:security # Web HTTPS、配对和权限校验
 ```
 
-E2E 一律以软件渲染启动 Electron（`apps/desktop/e2e/fixtures.ts` 的 `launchApp` /
-`launchSwitches`，即 `--disable-gpu` 等开关）：整套 E2E 会连续启动并强杀二十多个
-Electron 实例，开硬件加速时每个实例都要经 ANGLE 建/拆 D3D11 设备，强杀进程树又会在
-GPU 进程仍持有设备资源时把它干掉——在 Windows 上曾把显卡驱动打到 DXGKRNL 看门狗
-转储 + 0x7E 蓝屏，整台机器随测试一起挂掉。E2E 只断言 DOM，不需要 GPU；`npm run dev`
-和发布产物不受影响。确需验证 GPU 行为时用 `TESKRA_E2E_GPU=1` 单独开启。
-
-CI（GitHub Actions，`.github/workflows/ci.yml`，TASK-091）：matrix 为
-`windows-latest`（必过门禁，失败阻塞合并）+ `ubuntu-latest`（快速反馈，允许失败），
-执行 `npm ci` + typecheck + lint + format:check + test:unit + build + 安全基线断言，Node 版本从 `engines` 读取。
-另有独立的 `e2e` job（TASK-076，windows-latest + ubuntu-latest/xvfb，`continue-on-error`，
-待 Windows 实机验证后才提升为合并门禁）。
+CI 保留 windows-latest 主门禁和 ubuntu-latest 快速反馈，使用 Node 运行原生模块及 Web 检查。冻结期不运行桌面测试。未来恢复客户端验证仍须遵守 TASK-076 软件渲染约束。Windows 批量启动与强制关闭开启 GPU 的 Electron 曾触发显卡驱动看门狗和蓝屏，禁止默认硬件渲染运行整套 Electron E2E。旧客户端维护说明见 [release.md](docs/release.md)。
 
 ## 代码组织（Monorepo 结构，TASK-001 已建立骨架）
 
@@ -159,9 +140,9 @@ CI（GitHub Actions，`.github/workflows/ci.yml`，TASK-091）：matrix 为
 
 ```text
 teskra/
-├─ apps/desktop/           # Electron 应用
+├─ apps/desktop/           # 暂存 Web、共享 Runtime 和冻结的 Electron 入口
 │  └─ src/
-│     ├─ main/             # Electron 主进程：agents/ process/ terminal/ workspace/
+│     ├─ main/             # web/、共享 Runtime 与旧主进程：agents/ process/ terminal/ workspace/
 │     │                    #   git/ tasks/ workflows/ permissions/ memory/ db/ ipc/ events/ security/
 │     ├─ preload/          # contextBridge，暴露全局对象 window.teskra
 │     └─ renderer/         # React UI：pages/ components/ stores/ hooks/ services/ types/
@@ -177,7 +158,7 @@ Orchestrator / WorkflowEngine、PermissionManager、MemoryManager、EventBus、D
 
 ## 核心架构边界（每个 Task 都适用）
 
-- 分层固定为 `Renderer → Preload → Electron Main → Teskra Runtime`；跨进程共享类型一律放
+- Web 分层为 `React → Web API → Node Server → Teskra Runtime`，旧桌面保留 `Renderer → Preload → Electron Main → Teskra Runtime`；跨进程共享类型一律放
   `packages/contracts/`，**禁止**在 `apps/desktop/src/` 下再建 `shared/`。
 - **Renderer 禁止直接访问** `fs` / `child_process` / `node-pty` / `sqlite` / `git` / `shell`。
 - **所有交互式进程必须经 ProcessManager**，所有一次性命令（`git status`、`codex --version`
@@ -215,7 +196,7 @@ Orchestrator / WorkflowEngine、PermissionManager、MemoryManager、EventBus、D
 - 默认由 Codex 负责实现，Claude Code 用于架构/安全/Diff Review（见 `teskra-tasks.md` §27/§28 的推荐 Prompt）。
 - Commit message 采用 Conventional Commits，例如
   `feat(workspace): add workspace persistence`、`fix(runtime): reconcile stale runs`。
-- 执行顺序：按 `teskra-tasks.md` §24 的 Phase A1 → A2 → A3 → B → … → G，不要一开始就做
+- 当前执行顺序以 ADR-0019 与 `docs/web-first.md` 为准。历史桌面实现按 `teskra-tasks.md` §24 的 Phase A1 → A2 → A3 → B → … → G，不要一开始就做
   Workflow / Review Panel / Memory / Permission（它们依赖底层 Runtime 正确）。
 - Definition of Done 见 `teskra-tasks.md` §30：验收标准全过、build/test/lint 通过、
   diff 已 Review、无 scope 扩张、commit 已创建。

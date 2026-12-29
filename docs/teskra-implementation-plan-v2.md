@@ -1,5 +1,7 @@
 # Teskra — Multi-Agent Coding Workbench 详细实现方案 V2
 
+> **当前开发主线**　依据 [ADR-0019](decisions/0019-web-first-shared-client.md) 冻结旧 Electron 界面，优先完成 Web。后续客户端与浏览器复用同一前端和服务协议。[分阶段计划](web-first.md) 补充本文的客户端形态和执行顺序。共享 Runtime 和 §139.1 的数据库定义继续有效。
+>
 > **V2 更新时间：2026-09-09**
 >
 > 本版在 V1 基础上加入 GitHub 现有项目的架构借鉴与许可证边界，并根据实际开源实现补强：

@@ -1,5 +1,7 @@
 # Teskra V3 实施方案：原生会话与 Web 工作台
 
+> 当前开发顺序见 [Web 与客户端统一计划](web-first.md) 和 [ADR-0019](decisions/0019-web-first-shared-client.md)。原型阶段的桌面端步骤已冻结。
+>
 > 设计输入见 [Orca 源码调研](orca-architecture-review.md)。[ADR-0015](decisions/0015-native-session-boundary.md) 划定原型边界。编号、优先级和验收以 [Milestone 27](teskra-tasks.md#milestone-27--原生会话与-web-工作台) 为准。本文不替换 V2 §114–164 或 §139.1。
 
 当前实现与验收范围见 [Web 宿主使用与验证记录](web-host.md) 和 [ADR-0016](decisions/0016-web-host.md)。原型阶段的限制只适用于探针和实验页。

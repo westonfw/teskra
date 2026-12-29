@@ -1,5 +1,7 @@
 # ADR-0016：个人 Web 宿主与桌面共用 Runtime
 
+> 项目授权和普通目录会话见 [ADR-0018](0018-web-projects.md)。开发入口和旧客户端冻结范围见 [ADR-0019](0019-web-first-shared-client.md)。
+
 - 日期：2026-12-28
 - 状态：Accepted
 - 范围：TASK-148～158，延续 [ADR-0015](0015-native-session-boundary.md)
