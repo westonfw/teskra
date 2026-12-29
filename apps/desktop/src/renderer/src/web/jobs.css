@@ -141,6 +141,42 @@
 .job-field .job-command {
   font-family: var(--mono);
 }
+.job-advanced {
+  border-radius: 8px;
+  padding: 11px 14px;
+  background: #f6f8fa;
+  font-size: 14px;
+}
+.job-advanced summary small {
+  font-weight: 400;
+  margin-left: 6px;
+}
+.job-advanced > :not(summary) {
+  margin-top: 12px;
+}
+.job-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 14px;
+  border-top: 1px solid #e5eaef;
+  padding-top: 14px;
+}
+.job-report p {
+  color: var(--quiet);
+  white-space: pre-wrap;
+}
+.job-command-result {
+  padding: 9px 12px;
+  background: #f6f8fa;
+  border-radius: 8px;
+}
+.job-command-result p {
+  margin-top: 4px;
+}
+.job-command-result small {
+  flex: none;
+}
 .job-options > div,
 .job-warn,
 .job-parameters {
@@ -212,17 +248,23 @@
   background: #eff2f5;
   color: #526375;
 }
-.job-status:is([data-status='planned'], [data-status='unknown']) {
+.job-status:is(
+  [data-status='planned'],
+  [data-status='unknown'],
+  [data-status='unverified'],
+  [data-status='needs_confirmation']
+) {
   background: #fff3d7;
   color: #875517;
 }
-.job-status:is([data-status='running'], [data-status='planning']) {
+.job-status:is([data-status='running'], [data-status='planning'], [data-status='integrating']) {
   background: #e5f1ff;
   color: #205996;
 }
 .job-status:is(
   [data-status='pass'],
   [data-status='passed'],
+  [data-status='confirmed'],
   [data-status='merged'],
   [data-status='completed']
 ) {

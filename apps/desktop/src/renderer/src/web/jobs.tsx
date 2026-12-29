@@ -153,7 +153,7 @@ function JobBoard({ workspaceId, host, mode, enabled }: Props) {
                     <p className="job-note">
                       {team
                         ? '负责人先拆分目标。你确认分工后，开发者在独立的 Git 工作树中并行执行。'
-                        : '执行者在独立的 Git 工作树中开发。测试和评审通过后，由你决定是否合并。'}
+                        : '执行者在独立的 Git 工作树中开发。通过评审和验收后，由你决定是否合并。'}
                     </p>
                   </div>
                   <CreateJob

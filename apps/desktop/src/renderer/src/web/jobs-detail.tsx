@@ -1,12 +1,23 @@
 import { BranchesOutlined, DiffOutlined, StopOutlined } from '@ant-design/icons'
-import type { WebJob, WebJobStep, WebJobItem, WebJobDetail, WebSnapshot } from '@teskra/contracts'
+import type {
+  WebJob,
+  WebJobStep,
+  WebJobItem,
+  WebJobDetail,
+  WebJobTest,
+  WebSnapshot,
+} from '@teskra/contracts'
 import { useState } from 'react'
 import { call, errorMessage } from './client'
-import { TeamPlan } from './jobs-form'
+import { ConfirmPlan, JobTesting } from './jobs-form'
 
 const labels = {
-  planning: '生成分工中',
-  planned: '待确认分工',
+  planning: '规划中',
+  planned: '待确认计划',
+  integrating: '集成检查中',
+  needs_confirmation: '待人工确认',
+  unverified: '证据不足',
+  confirmed: '已人工确认',
   running: '执行中',
   passed: '已通过',
   failed: '未通过',
@@ -63,6 +74,64 @@ type JobProps = {
   change: (action: () => Promise<WebJob>) => void
 }
 
+function TestReport({ test, integration = false }: { test: WebJobTest; integration?: boolean }) {
+  return (
+    <section className="job-report" aria-label={integration ? '集成检查' : '测试记录'}>
+      <div className="job-row">
+        <strong>{integration ? '负责人集成检查' : '第 ' + String(test.round) + ' 轮测试'}</strong>
+        <JobStatus state={test.outcome} />
+      </div>
+      {test.summary && <p>{test.summary}</p>}
+      {test.commands.map(({ command, exitCode, detail }, i) => (
+        <div className="job-command-result" key={i}>
+          <div className="job-row">
+            <code>{command}</code>
+            <small className={exitCode === 0 ? undefined : 'error'}>退出码 {exitCode}</small>
+          </div>
+          {detail && <p>{detail}</p>}
+        </div>
+      ))}
+      {!!test.uncovered.length && (
+        <div className="job-warn">
+          <div>
+            <strong>未覆盖范围</strong>
+            <ul>
+              {test.uncovered.map((item, i) => (
+                <li key={i}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function ConfirmTests({ job, index, disabled, change }: JobProps & { index: number }) {
+  const { workspaceId, id, version } = job
+  const target = job.parts[index]?.title ?? '团队集成检查'
+  function confirm() {
+    if (
+      disabled ||
+      !window.confirm(
+        '「' +
+          target +
+          '」的自动测试证据不足。请先人工核对结果和未覆盖范围。确认接受剩余风险并继续验收吗？本次确认不会合并代码。',
+      )
+    )
+      return
+    change(() => call('jobConfirmTests', { workspaceId, id, version, index, confirm: true }))
+  }
+  return (
+    <div className="job-cta">
+      <small>测试证据不足，请先人工验证。确认后仍需单独预检和合并。</small>
+      <button data-action="jobConfirmTests" disabled={disabled} onClick={confirm}>
+        确认已人工验证
+      </button>
+    </div>
+  )
+}
+
 function Preview({
   job,
   index,
@@ -91,7 +160,7 @@ function Preview({
     const token = detail.token
     if (
       !window.confirm(
-        '将 ' +
+        (job.parts.length > 1 ? '先将子任务分支快进至预览的集成提交，再将 ' : '将 ') +
           detail.branch +
           ' 合并到 ' +
           detail.baseBranch +
@@ -174,7 +243,12 @@ function Preview({
           ) : (
             <p className="job-note">暂无可预览的代码变更</p>
           )}
-          {control && detail.token && (
+          {control &&
+            job.status === 'needs_confirmation' &&
+            job.parts[index]?.status === 'needs_confirmation' && (
+              <ConfirmTests {...{ job, index, disabled, change }} />
+            )}
+          {control && job.status === 'passed' && detail.token && (
             <div className="job-cta">
               <small>仅合并当前分支。其他分支需要重新预检。</small>
               <button
@@ -198,9 +272,12 @@ export function JobDetails({ job, host, disabled, change }: JobProps & { host: W
   const control = host.role === 'control'
   const team = job.mode === 'team'
   const edit = job.status === 'planned' && control
-  const cancel = control && ['planning', 'planned', 'running'].includes(job.status)
+  const cancel =
+    control &&
+    ['planning', 'planned', 'running', 'integrating', 'needs_confirmation'].includes(job.status)
   const name = (id: string) => host.agentChecks.find((a) => a.agentType === id)?.name ?? id
   const { workspaceId, id, version } = job
+  const criteria = !job.criteria.length && !team ? (job.parts[0]?.criteria ?? []) : job.criteria
 
   function renderPart(part: WebJobItem, index: number) {
     return (
@@ -231,6 +308,9 @@ export function JobDetails({ job, host, disabled, change }: JobProps & { host: W
           </details>
         )}
         {!!part.steps.length && <Progress items={part.steps} />}
+        {part.tests?.map((test) => (
+          <TestReport key={test.round} test={test} />
+        ))}
         {part.message && part.message !== job.message && <p className="job-warn">{part.message}</p>}
         {part.branch && (
           // A merge or any other version change invalidates all previous preflights.
@@ -260,14 +340,16 @@ export function JobDetails({ job, host, disabled, change }: JobProps & { host: W
           )}
         </div>
         <h3>{job.goal}</h3>
-        <div className="job-note">
-          <strong>验收标准</strong>
-          <ul>
-            {job.criteria.map((criterion, i) => (
-              <li key={i}>{criterion}</li>
-            ))}
-          </ul>
-        </div>
+        {!!criteria.length && (
+          <div className="job-note">
+            <strong>验收标准</strong>
+            <ul>
+              {criteria.map((criterion, i) => (
+                <li key={i}>{criterion}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="job-parameters">
           <span>
             {job.leader
@@ -276,25 +358,55 @@ export function JobDetails({ job, host, disabled, change }: JobProps & { host: W
           </span>
           <span>评审者 {job.reviewers.map(name).join('、')}</span>
           <span>最多 {job.maxRounds} 轮</span>
-          <span>
-            测试命令 <code>{job.testCommand}</code>
-          </span>
+          <JobTesting job={job} />
         </div>
         {job.message && <p className="job-warn">{job.message}</p>}
-        {team && job.status === 'planning' && (
+        {job.status === 'planning' && (
           <p className="job-note" role="status">
-            负责人正在拆分目标，完成后可在此编辑并确认分工。
+            {team
+              ? '负责人正在拆分目标，完成后可在此编辑并确认分工。'
+              : '执行者正在制定验收标准，完成后自动开始开发。'}
           </p>
         )}
         {control && team && job.status === 'running' && (
-          <p className="job-note">全部子任务通过后，可逐一预检并合并。</p>
+          <p className="job-note">
+            {job.testStrategy === 'auto' && job.parts.length > 1
+              ? '子任务通过后，负责人将检查各分支集成后的结果。'
+              : '全部子任务通过后，可逐一预检并合并。'}
+          </p>
         )}
+        {job.status === 'integrating' && (
+          <p className="job-note" role="status">
+            {job.testStrategy === 'auto'
+              ? '负责人正在检查各分支集成后的结果。'
+              : '正在检查分支冲突并准备集成提交。'}
+          </p>
+        )}
+        {control &&
+          job.status === 'needs_confirmation' &&
+          job.parts.some((p) => p.status === 'needs_confirmation') && (
+            <p className="job-warn">请先人工核对测试结果，再打开「查看变更与预检」确认。</p>
+          )}
         {control && job.status === 'passed' && (
-          <p className="job-note">请查看代码变更，通过预检后再确认合并。</p>
+          <p className="job-note">
+            {job.parts.length > 1
+              ? '请按列表顺序逐项确认合并。每次合并只交付当前预览的提交。'
+              : '请查看代码变更，通过预检后再确认合并。'}
+          </p>
         )}
       </section>
+      {job.integration && (
+        <section className="job-card job-fields">
+          <TestReport test={job.integration} integration />
+          {control &&
+            job.status === 'needs_confirmation' &&
+            job.integration.outcome === 'unverified' && (
+              <ConfirmTests {...{ job, disabled, change }} index={4} />
+            )}
+        </section>
+      )}
       {edit ? (
-        <TeamPlan
+        <ConfirmPlan
           key={version}
           job={job}
           tools={host.agentChecks}
