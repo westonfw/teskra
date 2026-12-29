@@ -823,6 +823,18 @@ const SCHEMA: Record<string, TableSpec> = {
       { name: 'idx_mail_run', unique: true, partial: true, columns: ['run_id'] },
     ],
   },
+  web_projects: {
+    source: '§139.1 migration 025',
+    columns: [
+      ['workspace_id', 'TEXT', 1, null, 1],
+      ['kind', 'TEXT', 1, null, 0],
+      ['directory_identity', 'TEXT', 1, null, 0],
+      ['hidden', 'INTEGER', 1, null, 0],
+      ['added_at', 'TEXT', 1, null, 0],
+    ],
+    foreignKeys: [{ from: 'workspace_id', table: 'workspaces', to: 'id', onDelete: 'CASCADE' }],
+    indexes: [],
+  },
   web_jobs: {
     source: '§139.1 migration 024',
     columns: [

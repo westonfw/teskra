@@ -5922,6 +5922,20 @@ CREATE UNIQUE INDEX idx_web_jobs_operation ON web_jobs(workspace_id, operation_i
 CREATE INDEX idx_web_jobs_workspace ON web_jobs(workspace_id, created_at DESC);
 ```
 
+## 025_web_projects.sql — 网页项目登记
+
+仅记录网页明确打开的工作区，临时浏览范围不落库。详见 ADR-0018。
+
+```sql
+CREATE TABLE web_projects (
+  workspace_id TEXT PRIMARY KEY NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('git', 'folder')),
+  directory_identity TEXT NOT NULL,
+  hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
+  added_at TEXT NOT NULL
+);
+```
+
 ## 外键与删除策略（全表汇总）
 
 原文有 4 处关联缺少显式 FK 与删除策略，此处补齐：

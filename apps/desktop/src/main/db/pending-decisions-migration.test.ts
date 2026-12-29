@@ -202,7 +202,7 @@ describe('migration 019 — pending_decisions (TASK-128)', () => {
     expect(again.ok).toBe(true)
     if (!again.ok) return
     expect(again.data.applied).toEqual([])
-    expect(again.data.toVersion).toBe(24)
+    expect(again.data.toVersion).toBe(25)
   })
 
   it('upgrades a populated v17 database', () => {
@@ -224,8 +224,8 @@ describe('migration 019 — pending_decisions (TASK-128)', () => {
     if (!upgraded.ok) return
     expect(upgraded.data).toEqual({
       fromVersion: 17,
-      toVersion: 24,
-      applied: [18, 19, 20, 21, 22, 23, 24],
+      toVersion: 25,
+      applied: [18, 19, 20, 21, 22, 23, 24, 25],
     })
     expect(db.prepare('SELECT COUNT(*) AS n FROM agent_runs').get()).toEqual({ n: 1 })
   })

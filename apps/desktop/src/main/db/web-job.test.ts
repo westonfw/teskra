@@ -26,7 +26,10 @@ beforeEach(() => {
     INSERT INTO workspaces(id,name,runtime_kind,path,created_at,updated_at)
       VALUES ('a','A','windows','/a','2026-12-29','2026-12-29'),
              ('b','B','windows','/b','2026-12-29','2026-12-29');`)
-  expect(migrateDatabase(db)).toMatchObject({ ok: true, data: { fromVersion: 23, applied: [24] } })
+  expect(migrateDatabase(db)).toMatchObject({
+    ok: true,
+    data: { fromVersion: 23, applied: [24, 25] },
+  })
 })
 
 afterEach(() => db.close())

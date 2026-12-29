@@ -26,6 +26,7 @@ import nativeSessionsSql from './migrations/020_native_sessions.sql?raw'
 import nativeApprovalSql from './migrations/021_native_approval.sql?raw'
 import mailboxSql from './migrations/022_mailbox.sql?raw'
 import nativeSessionModelSql from './migrations/023_native_session_model.sql?raw'
+import webProjectsSql from './migrations/025_web_projects.sql?raw'
 import webJobsSql from './migrations/024_web_jobs.sql?raw'
 
 /**
@@ -87,6 +88,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 22, name: '022_mailbox', sql: mailboxSql },
   { version: 23, name: '023_native_session_model', sql: nativeSessionModelSql },
   { version: 24, name: '024_web_jobs', sql: webJobsSql },
+  { version: 25, name: '025_web_projects', sql: webProjectsSql },
 ]
 
 /** Brings the database schema up to the latest known version. */

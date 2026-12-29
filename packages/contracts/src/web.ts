@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { ipcIdSchema as id, ipcTextSchema as text, IPC_PATH_MAX } from './limits'
 import type { NativePage, NativeSession } from './native-session'
 import { webJobRequests, type WebJobResponses } from './web-jobs'
+import { webProjectRequests, type WebProjectResponses } from './web-projects'
 
 import { mailDispatchInputSchema, type MailDispatch } from './mailbox'
 const mail = { workspaceId: id, id, attempt: z.int().positive() }
@@ -22,6 +23,7 @@ const selection = {
   accountProfileId: id.optional(),
 }
 export const webRequests = {
+  ...webProjectRequests,
   ...webJobRequests,
   mailTasks: z.strictObject({ workspaceId: id }),
   mailList: z.strictObject({ workspaceId: id }),
@@ -34,12 +36,16 @@ export const webRequests = {
   inspectAgent: z.strictObject({ ...selection, refresh: z.boolean().optional() }),
   setDefaultAgent: z.strictObject({ agentType: id.nullable() }),
   logout: z.strictObject({}),
-  create: z.strictObject({
-    ...selection,
-    title: message,
-    operationId: id,
-    model: webModelIdSchema.optional(),
-  }),
+  create: z
+    .strictObject({
+      ...selection,
+      title: message,
+      operationId: id,
+      model: webModelIdSchema.optional(),
+      direct: z.literal(true).optional(),
+      empty: z.literal(true).optional(),
+    })
+    .refine((value) => !(value.direct && value.empty)),
   read: z.strictObject({ ...session, after }),
   command: z.strictObject({
     ...session,
@@ -88,7 +94,7 @@ export interface WebSnapshot {
   credentialAvailable: boolean
   defaultAgent: string | null
   toolRevision: number
-  workspaces: { id: string; name: string }[]
+  workspaces: { id: string; name: string; kind?: 'git' | 'folder'; ready?: boolean }[]
   agents: { agentType: string; name: string; canSteer: boolean }[]
   agentChecks: WebAgentCheck[]
   profiles: {
@@ -100,7 +106,7 @@ export interface WebSnapshot {
   }[]
   sessions: NativeSession[]
 }
-interface Responses extends WebJobResponses {
+interface Responses extends WebJobResponses, WebProjectResponses {
   mailTasks: { id: string; title: string }[]
   mailList: MailDispatch[]
   mailDispatch: MailDispatch

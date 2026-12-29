@@ -8,6 +8,7 @@ export const nativeSessionSchema = z.strictObject({
   id: ipcIdSchema,
   workspaceId: ipcIdSchema,
   worktreeId: ipcIdSchema,
+  direct: z.literal(true).optional(),
   agentType: ipcIdSchema,
   model: ipcIdSchema.optional(),
   accountProfileId: ipcIdSchema.optional(),
