@@ -29,6 +29,8 @@ const MINUTE = 60_000
 const BODY_LIMIT = 512 * 1024
 const readMethods = new Set([
   'state',
+  'projectList',
+  'projectTrees',
   'logout',
   'read',
   'files',

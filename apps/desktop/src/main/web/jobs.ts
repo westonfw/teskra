@@ -710,8 +710,8 @@ export function createWebJobs(
     }
   }
 
-  function interrupt() {
-    for (const root of roots)
+  function interrupt(targets = roots) {
+    for (const root of targets)
       for (const row of repo.list(root.id)) {
         const payload = payloadSchema.parse(row.payload)
         if (!['planning', 'running', 'integrating'].includes(payload.status)) continue
@@ -722,7 +722,17 @@ export function createWebJobs(
       }
   }
   interrupt()
+  function busy(id: string) {
+    return (
+      merging.has(id) ||
+      [...active.keys(), ...integrations.keys()].some((job) => !!repo.get(id, job))
+    )
+  }
   return {
+    busy,
+    resume(root: Workspace) {
+      if (!busy(root.id)) interrupt([root])
+    },
     list,
     activity,
     create,

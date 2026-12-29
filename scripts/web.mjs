@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, URL } from 'node:url'
 
 const usage =
-  'npm run web -- --workspace <git-root> [--trust] [--agent-path <id>=<absolute-path> ...] [--origin https://host:port --bind address --cert cert.pem --key key.pem]'
+  'npm run web -- [--workspace <项目>] [--root <允许浏览的绝对目录>] [--trust] [--agent-path <id>=<absolute-path> ...] [--origin https://host:port --bind address --cert cert.pem --key key.pem]'
 class SetupError extends Error {}
 
 function validAgentId(id) {
@@ -88,6 +88,7 @@ export function parseWebArgs(args, version = process.versions.node) {
   const { values } = parseArgs({
     args,
     options: {
+      root: { type: 'string', multiple: true, default: [] },
       workspace: { type: 'string', multiple: true, default: [] },
       'agent-path': { type: 'string', multiple: true },
       origin: { type: 'string', default: 'http://127.0.0.1:7331' },
@@ -104,9 +105,11 @@ export function parseWebArgs(args, version = process.versions.node) {
       `当前为 Node ${version}，Web 宿主需要 Node 22。请先切换版本（使用 nvm 时运行 nvm install 22 和 nvm use 22），再运行 npm ci 和 npm run build:web。\n${usage}`,
     )
   }
-  if (!values.workspace.length || values.workspace.some((path) => !path.trim())) {
-    throw new SetupError(`请用 --workspace 指定已提交的 Git 仓库根目录。\n${usage}`)
+  if (values.workspace.some((path) => !path.trim())) {
+    throw new SetupError(`--workspace 后请提供项目目录。\n${usage}`)
   }
+  if (values.root.some((path) => !validAgentPath(path)))
+    throw new SetupError('--root 后请提供绝对目录。')
   const origin = new URL(values.origin)
   if (origin.origin !== values.origin || !['http:', 'https:'].includes(origin.protocol)) {
     throw new SetupError('请将 --origin 设为协议和主机（可带端口），不要附加路径、末尾斜杠或凭据。')
@@ -155,7 +158,20 @@ export async function loadWebHost(out = new URL('../apps/desktop/out/', import.m
 async function main() {
   const values = parseWebArgs(process.argv.slice(2))
   if (values.help) return console.log(usage)
-  const { startWebHost, WebFault, assets } = await loadWebHost()
+  // A fresh checkout can start with just npm run web. Keep repeat startup
+  // fast, including machines that only deploy the prebuilt host and page.
+  const out = new URL('../apps/desktop/out/', import.meta.url)
+  try {
+    await Promise.all([
+      access(new URL('server/host.mjs', out)),
+      access(new URL('web/web.html', out)),
+    ])
+  } catch {
+    console.log('首次启动，正在构建 Web 工作台…')
+    await import('./build-web.mjs')
+    await import('./build-web-host.mjs')
+  }
+  const { startWebHost, WebFault, assets } = await loadWebHost(out)
   for (const path of values.workspace) {
     const directory = await stat(path).catch(() => null)
     if (!directory?.isDirectory())
@@ -177,6 +193,7 @@ async function main() {
       assets,
       tls,
       workspaces: values.workspace,
+      projectRoots: values.root,
       agentPaths: values.agentPaths,
       trust: !!values.trust,
     })
@@ -197,6 +214,7 @@ async function main() {
   )
   console.log('可用命令 pair read | pair control | devices | revoke <id> | quit')
   console.log('AI 工具命令 tools | ' + pathUsage)
+  console.log('允许网页控制端浏览和添加项目，请在此输入 allow <绝对目录>，仅本次启动有效。')
   issue('control')
   let stopping = false
   async function stop() {
@@ -213,13 +231,24 @@ async function main() {
     const [cmd, arg] = line.trim().split(/\s+/)
     try {
       if (cmd === 'pair' && (arg === 'read' || arg === 'control')) issue(arg)
-      else if (cmd === 'devices') console.table(app.devices())
+      else if (cmd === 'allow') {
+        const path = line
+          .trim()
+          .slice(cmd.length)
+          .trim()
+          .replace(/^"(.+)"$/u, '$1')
+        if (!validAgentPath(path)) console.error('请在 allow 后输入项目父目录的绝对路径。')
+        else {
+          await app.allowRoot(path)
+          console.log('已授权目录，请在网页项目管理中刷新。')
+        }
+      } else if (cmd === 'devices') console.table(app.devices())
       else if (cmd === 'revoke' && arg) app.revoke(arg)
       else if (cmd === 'tools' || cmd === 'path')
         await runToolCommand(line.replace(/^ +| +$/gu, ''), app, values.agentPaths)
       else if (cmd === 'quit') await stop()
-    } catch {
-      console.error('主机命令失败。')
+    } catch (error) {
+      console.error(error instanceof WebFault ? error.message : '主机命令失败。')
     }
   }
 }

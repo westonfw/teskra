@@ -13,8 +13,9 @@ describe('Web launcher startup diagnostics', () => {
     expect(parseWebArgs(local, '22.0.0').workspace).toEqual(['git root'])
   })
 
-  it('requires explicit nonempty workspaces and explains HTTPS configuration', () => {
-    expect(() => parseWebArgs([])).toThrow('--workspace')
+  it('permits empty startup, validates grants and explains HTTPS configuration', () => {
+    expect(parseWebArgs([])).toMatchObject({ workspace: [], root: [] })
+    expect(() => parseWebArgs(['--root', 'relative'])).toThrow('--root')
     expect(() => parseWebArgs([...local, '--workspace', ''])).toThrow('--workspace')
     expect(() => parseWebArgs([...local, '--bind', '0.0.0.0'])).toThrow('HTTPS')
     expect(() => parseWebArgs([...local, '--origin', 'http://127.0.0.1:0'])).toThrow('固定端口')

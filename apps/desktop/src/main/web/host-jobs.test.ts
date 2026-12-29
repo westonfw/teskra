@@ -1,15 +1,14 @@
-import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import type { IpcResult, WebApi, WebJob, WebJobPart } from '@teskra/contracts'
+import type { WebApi, WebJob, WebJobPart } from '@teskra/contracts'
 import { createCliAgentAdapter } from '../agents/adapters/cli-agent-adapter'
 import * as fakeAdapter from '../agents/adapters/fake-agent-adapter'
 import { FAKE_AGENT } from '../agents/definitions/fake'
+import { loopbackOrigin, client } from './test-host-client'
 import { unwrap } from './common'
 import { createCommandRunner, startWebHost } from './host'
 
@@ -133,37 +132,6 @@ function installScenarios(
       },
     }),
   )
-}
-
-async function loopbackOrigin() {
-  const socket = createServer()
-  socket.listen(0, '127.0.0.1')
-  await once(socket, 'listening')
-  const addr = socket.address()
-  socket.close()
-  await once(socket, 'close')
-  if (!addr || typeof addr === 'string') throw new Error('Missing loopback address')
-  return 'http://127.0.0.1:' + String(addr.port)
-}
-
-function client(origin: string) {
-  let cookie = ''
-  return async <K extends keyof WebApi>(method: K, body: WebApi[K]['request']) => {
-    const response = await fetch(origin + '/api/' + method, {
-      method: 'POST',
-      headers: {
-        Origin: origin,
-        Cookie: cookie,
-        'Content-Type': 'application/json',
-        'X-Teskra-Version': '1',
-      },
-      body: JSON.stringify(body),
-    })
-    if (method === 'pair') cookie = response.headers.get('set-cookie')?.split(';')[0] ?? ''
-    const result = (await response.json()) as IpcResult<WebApi[K]['response']>
-    if (!result.ok) throw new Error(String(response.status) + ' ' + result.error.message)
-    return result.data
-  }
 }
 
 async function fixture(

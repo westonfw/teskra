@@ -1,13 +1,7 @@
-import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, resolve } from 'node:path'
+import { stat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { once } from 'node:events'
-import {
-  webRequests,
-  type WebApi,
-  type WebRole,
-  type WebSnapshot,
-  type Workspace,
-} from '@teskra/contracts'
+import { webRequests, type WebApi, type WebRole, type WebSnapshot } from '@teskra/contracts'
 import { composeTeskraRuntime, type RuntimeServices } from '../runtime/compose'
 import { hostWorkspaceRef } from '../workspace/runtime'
 import { createTeskraPaths } from '../paths'
@@ -16,6 +10,7 @@ import { createNativeController, publicSession } from '../native/controller'
 import { discoverAgents, type AgentTarget } from '../native/resources'
 import type { openNativeProvider, probeNativeProvider } from '../native/providers'
 import { createMailbox } from '../native/mailbox'
+import { createWebProjects, projectTrees } from './projects'
 import { createWebJobs } from './jobs'
 import { createWebReview } from './review'
 import { createWebTerminals } from './terminal'
@@ -28,6 +23,7 @@ interface HostOptions {
   tls?: { key: Buffer; cert: Buffer }
   assets: string
   workspaces: string[]
+  projectRoots?: string[]
   trust: boolean
   home?: string
   agentPaths?: Readonly<Record<string, string>>
@@ -42,10 +38,7 @@ interface HostOptions {
 export async function startWebHost(options: HostOptions) {
   requireWeb(process.versions.node.startsWith('22.'), 'Web 宿主需要 Node 22。')
   const url = new URL(options.origin)
-  requireWeb(
-    url.origin === options.origin && !!options.workspaces.length,
-    '请指定 --workspace 仓库路径。',
-  )
+  requireWeb(url.origin === options.origin, '无效的服务地址。')
   const bind = options.bind ?? '127.0.0.1'
   const hostAgentPaths = new Map(Object.entries(options.agentPaths ?? {}))
   for (const path of hostAgentPaths.values())
@@ -100,46 +93,13 @@ export async function startWebHost(options: HostOptions) {
           '。',
       )
     }
-    const roots: Workspace[] = []
+    const projects = await createWebProjects(runtime, services, options)
+    const { roots } = projects
     const ref = hostWorkspaceRef()
     const local = unwrap(services.runtimeFor(ref))
-    for (const path of new Set(options.workspaces)) {
-      const root = await realpath(resolve(path))
-      const git = unwrap(
-        await services.commands.run({
-          command: 'git',
-          args: ['rev-parse', '--show-toplevel'],
-          runtime: local,
-          cwd: root,
-          timeoutMs: 10000,
-        }),
-      )
-      requireWeb(
-        git.exitCode === 0 && (await realpath(git.stdout.trim())) === root,
-        '需要选择已初始化并提交的 Git 仓库根目录。',
-      )
-      const recent = unwrap(runtime.workspace.listRecent({ limit: 100 })).find(
-        (w) =>
-          w.path === root &&
-          w.runtime.kind === ref.kind &&
-          (!process.env['WSL_DISTRO_NAME'] || w.runtime.distro === ref.distro),
-      )
-      let workspace = unwrap(
-        runtime.workspace.open({ path: root, gitRoot: root, runtime: recent?.runtime ?? ref }),
-      )
-      if (workspace.trustLevel !== 'trusted') {
-        requireWeb(
-          options.trust,
-          '该工作区尚未受信任。确认可以执行仓库内容后，使用 --trust 或在桌面中信任仓库。',
-        )
-        workspace = unwrap(
-          runtime.workspace.updateTrust({ id: workspace.id, trustLevel: 'trusted' }),
-        )
-      }
-      if (!roots.some((w) => w.id === workspace.id)) roots.push(workspace)
-    }
     async function scan(refresh = false): ReturnType<typeof discoverAgents> {
-      if (!options.testProvider) return discoverAgents(services, roots[0]!, refresh)
+      if (!options.testProvider)
+        return discoverAgents(services, roots[0] ?? { runtime: ref }, refresh)
       const { agent } = options.testProvider
       return {
         targets: [agent],
@@ -168,22 +128,42 @@ export async function startWebHost(options: HostOptions) {
       options.testProvider
         ? (options.testProvider.probe ?? (() => Promise.resolve({ login: 'unknown', models: [] })))
         : undefined,
+      projects.valid,
     ))
+    const trees = projectTrees(services, sessions)
     const tty = (terminals = createWebTerminals(services, sessions))
     const review = createWebReview(runtime, services)
     const inbox = (mailbox = createMailbox(services.db, runtime, services.autoCommit))
+    function gitWorkspace(id: string) {
+      const root = sessions.workspace(id)
+      requireWeb(root.gitRoot, '任务、团队和交接需要 Git 仓库。')
+      return root
+    }
     const work = (jobs = createWebJobs(
       runtime,
       services,
       review,
       roots,
-      sessions.workspace,
+      gitWorkspace,
       (id) =>
         !!services.registry.get(id)?.capabilities.headless &&
         catalog.checks.some((c) => c.agentType === id && c.headless),
       tasks,
       () => http?.wakeJobs(),
     ))
+    function busy(id: string) {
+      return (
+        sessions.busy(id) || work.busy(id) || inbox.list(id).some((m) => m.status === 'running')
+      )
+    }
+    async function mutate<T>(change: () => Promise<T>) {
+      const previous = new Set(roots.map((w) => w.id))
+      const result = await change()
+      for (const w of roots) if (!previous.has(w.id)) work.resume(w)
+      sessions.schedule()
+      wake()
+      return result
+    }
     function rescan() {
       requireWeb(!closed)
       scanning ??= scan(true)
@@ -222,20 +202,22 @@ export async function startWebHost(options: HostOptions) {
       }
       while (scanning) await scanning
       requireWeb(!closed)
-      const request = { agentId, runtime: roots[0]!.runtime }
+      const request = { agentId, runtime: roots[0]?.runtime ?? ref }
       unwrap(services.agentDetector.setExecutableOverride({ ...request, path }))
       await rescan()
     }
     async function snapshot(role: WebRole): Promise<WebSnapshot> {
       const accounts = unwrap(await services.accountProfileManager.list())
       const config = unwrap(services.config.resolve()).config.agents
+      const workspaces = projects.summary()
+      const visible = new Set(workspaces.map((w) => w.id))
       return {
         version: 1,
         role,
         toolRevision,
         defaultAgent: config.defaultAgent,
         credentialAvailable: services.credentialAvailable,
-        workspaces: roots.map(({ id, name }) => ({ id, name })),
+        workspaces,
         agents: catalog.targets.map(({ agentType, name, canSteer }) => ({
           agentType,
           name,
@@ -247,7 +229,9 @@ export async function startWebHost(options: HostOptions) {
             (p) =>
               p.enabled &&
               catalog.checks.some((a) => a.agentType === p.agentId) &&
-              roots.some((w) => isRuntimeCompatible(p, w.runtime)),
+              (roots.length
+                ? roots.some((w) => isRuntimeCompatible(p, w.runtime))
+                : isRuntimeCompatible(p, ref)),
           )
           .map((p) => ({
             id: p.id,
@@ -256,7 +240,10 @@ export async function startWebHost(options: HostOptions) {
             isDefault: config.defaultAccountProfiles[p.agentId] === p.id,
             available: p.status === 'ready' || p.status === 'unknown',
           })),
-        sessions: sessions.list().map(publicSession),
+        sessions: sessions
+          .list()
+          .filter((s) => visible.has(s.workspaceId))
+          .map(publicSession),
       }
     }
     async function handle(
@@ -274,6 +261,44 @@ export async function startWebHost(options: HostOptions) {
         )
       }
       switch (method) {
+        case 'projectList': {
+          const before = projects.summary()
+          const result = await projects.list(device.role === 'control')
+          if (before.some((p) => !p.ready && result.projects.some((w) => w.id === p.id && w.ready)))
+            wake()
+          return result
+        }
+        case 'projectTrees':
+          return trees.list(webRequests.projectTrees.parse(body).workspaceId)
+        case 'projectBrowse':
+          authorize()
+          return projects.files.browse(webRequests.projectBrowse.parse(body).path)
+        case 'projectInspect':
+          authorize()
+          return projects.files.inspect(webRequests.projectInspect.parse(body).path)
+        case 'projectScan':
+          authorize()
+          return projects.files.scan(webRequests.projectScan.parse(body).path)
+        case 'projectAdd':
+          authorize()
+          return mutate(() =>
+            projects.add(webRequests.projectAdd.parse(body).paths, authorize, busy),
+          )
+        case 'projectCreate':
+          authorize()
+          return mutate(() =>
+            projects.create(webRequests.projectCreate.parse(body), authorize, busy),
+          )
+        case 'projectChange':
+          authorize()
+          return mutate(() =>
+            projects.change(webRequests.projectChange.parse(body), authorize, busy),
+          )
+        case 'projectArchive':
+          authorize()
+          trees.archive(webRequests.projectArchive.parse(body))
+          wake()
+          return
         case 'state':
           return snapshot(device.role)
         case 'detectAgents': {
@@ -350,17 +375,17 @@ export async function startWebHost(options: HostOptions) {
           return work.merge(webRequests.jobMerge.parse(body), authorize)
         case 'mailTasks': {
           const r = webRequests.mailTasks.parse(body)
-          sessions.workspace(r.workspaceId)
+          gitWorkspace(r.workspaceId)
           return unwrap(runtime.task.list(r)).map(({ id, title }) => ({ id, title }))
         }
         case 'mailList': {
           const { workspaceId } = webRequests.mailList.parse(body)
-          sessions.workspace(workspaceId)
+          gitWorkspace(workspaceId)
           return inbox.list(workspaceId)
         }
         case 'mailDispatch': {
           const r = webRequests.mailDispatch.parse(body)
-          sessions.workspace(r.workspaceId)
+          gitWorkspace(r.workspaceId)
           requireWeb(services.registry.get(r.agentType)?.capabilities.headless)
           authorize()
           const job = inbox.dispatch(r)
@@ -369,7 +394,7 @@ export async function startWebHost(options: HostOptions) {
         }
         case 'mailRetry': {
           const r = webRequests.mailRetry.parse(body)
-          sessions.workspace(r.workspaceId)
+          gitWorkspace(r.workspaceId)
           authorize()
           const job = inbox.retry(r.workspaceId, r.id, r.attempt)
           wake()
@@ -377,7 +402,7 @@ export async function startWebHost(options: HostOptions) {
         }
         case 'mailExecute': {
           const r = webRequests.mailExecute.parse(body)
-          sessions.workspace(r.workspaceId)
+          gitWorkspace(r.workspaceId)
           authorize()
           const job = inbox.get(r.workspaceId, r.id)
           requireWeb(
@@ -427,6 +452,11 @@ export async function startWebHost(options: HostOptions) {
       revoke: http.revoke,
       get agentChecks() {
         return catalog.checks
+      },
+      async allowRoot(path: string) {
+        requireWeb(!closed)
+        await projects.allow(path)
+        wake()
       },
       setAgentPath(id: string, path: string | null) {
         const pending = setAgentPath(id, path)
