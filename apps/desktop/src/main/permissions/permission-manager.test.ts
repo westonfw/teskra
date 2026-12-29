@@ -494,7 +494,7 @@ describe('PermissionManager.prepareRunPermission (TASK-065 + TASK-077)', () => {
       permissions: { allow?: string[]; deny?: string[]; defaultMode: string }
     }
     expect(document.permissions.allow).toEqual([
-      `Edit(${runDir.replaceAll('\\', '/')}/**)`,
+      `Edit(/${runDir.replaceAll('\\', '/').replace(/^[A-Z]:/iu, (drive) => '/' + drive[0]!.toLowerCase())}/**)`,
       'Bash(npm test)',
     ])
     expect(document.permissions.deny).toEqual(['Bash(rm *)'])

@@ -27,7 +27,7 @@ import type { GitManager } from '../git/git-manager'
 import type { WorktreeManager } from '../git/worktree-manager'
 import { getLogger } from '../logger'
 import { repoLocalContentAllowed } from '../workspace/trust'
-import { latestCriterionScores } from './criteria-gate-step-executor'
+import { latestCriterionScores, type RoundScoreReader } from './criteria-gate-step-executor'
 import {
   buildDefaultFullWorkflowDefinition,
   DEFAULT_FULL_TEST_COMMAND,
@@ -99,6 +99,7 @@ export interface FullWorkflowServiceDeps {
   readonly workspaces: Pick<WorkspaceRepository, 'getById'>
   readonly criteria: Pick<CriteriaRepository, 'listSetsByTask' | 'listCriteria'>
   readonly reviews: Pick<ReviewRepository, 'listScoresByTask'>
+  readonly roundScores?: RoundScoreReader
   readonly worktrees: Pick<WorktreeRepository, 'getByRunId'>
   readonly registry: Pick<AgentRegistry, 'get' | 'list'>
   readonly worktreeManager: Pick<WorktreeManager, 'create' | 'discard'>
@@ -109,7 +110,10 @@ export interface FullWorkflowServiceDeps {
    * review-panel / criteria-gate executors) whose FIRST pre-allocated agent
    * run id is the given one — the id the worktree was created for.
    */
-  readonly createController: (firstAgentRunId: string) => IterationController
+  readonly createController: (
+    firstAgentRunId: string,
+    allowWorktreeEdits: boolean,
+  ) => IterationController
   readonly createAgentRunId?: () => string
   /**
    * Code-review P2-11: when wired, the repo override's agent-node aliases are
@@ -366,8 +370,8 @@ export function createFullWorkflowService(deps: FullWorkflowServiceDeps): FullWo
     })
     if (!worktree.ok) return worktree
 
-    const discardWorktree = (): void => {
-      void deps.worktreeManager
+    const discardWorktree = async (): Promise<void> => {
+      await deps.worktreeManager
         .discard({ worktreeId: worktree.data.id, confirm: true })
         .catch((cause: unknown) => {
           logger.error({ worktreeId: worktree.data.id, cause }, 'Worktree discard threw.')
@@ -379,7 +383,7 @@ export function createFullWorkflowService(deps: FullWorkflowServiceDeps): FullWo
     // created so dispose()'s wait settles instead of a fresh loop starting
     // underneath it.
     if (disposing) {
-      discardWorktree()
+      await discardWorktree()
       return shuttingDown('FullWorkflowService is disposing; start aborted before run creation.')
     }
     const created = deps.runs.createRun({
@@ -389,7 +393,7 @@ export function createFullWorkflowService(deps: FullWorkflowServiceDeps): FullWo
       criteriaSetId: confirmed.id,
     })
     if (!created.ok) {
-      discardWorktree()
+      await discardWorktree()
       return created
     }
     const run = created.data.run
@@ -397,7 +401,7 @@ export function createFullWorkflowService(deps: FullWorkflowServiceDeps): FullWo
     // The controller drives the loop (TASK-062 caps included); the runId
     // resume path executes the persisted full-workflow snapshot round by
     // round inside the pre-created worktree.
-    const controller = deps.createController(firstAgentRunId)
+    const controller = deps.createController(firstAgentRunId, request.allowWorktreeEdits === true)
     activeControllers.add(controller)
     let iterated: IpcResult<WorkflowIterateResult>
     try {
@@ -499,7 +503,7 @@ export function createFullWorkflowService(deps: FullWorkflowServiceDeps): FullWo
         if (!rows.ok) return rows
         criteria = rows.data
         if (run.taskId !== undefined) {
-          const scores = deps.reviews.listScoresByTask(run.taskId)
+          const scores = deps.roundScores?.(run.id) ?? deps.reviews.listScoresByTask(run.taskId)
           if (!scores.ok) return scores
           const criterionIds = new Set(criteria.map((criterion) => criterion.id))
           criterionScores = scores.data.filter((score) => criterionIds.has(score.criterionId))

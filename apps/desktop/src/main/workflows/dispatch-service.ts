@@ -205,8 +205,8 @@ export function createDispatchService(deps: DispatchServiceDeps): DispatchServic
 
     // Compensating action for failures before the WorkflowRun exists:
     // never leave an orphan worktree behind (ReviewerService pattern).
-    const discardWorktree = (): void => {
-      void deps.worktreeManager
+    const discardWorktree = async (): Promise<void> => {
+      await deps.worktreeManager
         .discard({ worktreeId: worktree.data.id, confirm: true })
         .then((discarded) => {
           if (!discarded.ok) {
@@ -223,7 +223,7 @@ export function createDispatchService(deps: DispatchServiceDeps): DispatchServic
 
     const runFiles = deps.paths.runFiles(agentRunId)
     if (!runFiles.ok) {
-      discardWorktree()
+      await discardWorktree()
       return runFiles
     }
 
@@ -232,7 +232,7 @@ export function createDispatchService(deps: DispatchServiceDeps): DispatchServic
       let criteriaDetails: { id: string; description: string }[] | undefined
       const sets = deps.criteria.listSetsByTask(request.taskId)
       if (!sets.ok) {
-        discardWorktree()
+        await discardWorktree()
         return sets
       }
       const confirmed = sets.data
@@ -241,7 +241,7 @@ export function createDispatchService(deps: DispatchServiceDeps): DispatchServic
       if (confirmed !== undefined) {
         const rows = deps.criteria.listCriteria(confirmed.id)
         if (!rows.ok) {
-          discardWorktree()
+          await discardWorktree()
           return rows
         }
         criteriaDetails = rows.data.map((criterion) => ({
@@ -261,7 +261,7 @@ export function createDispatchService(deps: DispatchServiceDeps): DispatchServic
           budgetChars: Math.max(1, DISPATCH_MEMORY_BUDGET_CHARS - TESKRA_AGENT_PROTOCOL.length),
         })
         if (!built.ok) {
-          discardWorktree()
+          await discardWorktree()
           return built
         }
         if (built.data.content.length > 0) {
@@ -298,18 +298,23 @@ export function createDispatchService(deps: DispatchServiceDeps): DispatchServic
         promptRepoRoot,
       )
       if (!rendered.ok) {
-        discardWorktree()
+        await discardWorktree()
         return rendered
       }
       prompt = rendered.data.content
     }
 
+    if (request.includeHandoffContext) {
+      prompt +=
+        '\n\n' +
+        JSON.stringify({ TESKRA_RUN_ID: agentRunId, TESKRA_HANDOFF_PATH: runFiles.data.handoff })
+    }
     // A dispose() that raced the preparation cannot cancel this dispatch via
     // activeRunIds (nothing to cancel yet); abort before the WorkflowRun
     // exists so dispose()'s wait settles instead of a fresh engine pass
     // starting underneath it.
     if (disposing) {
-      discardWorktree()
+      await discardWorktree()
       return shuttingDown('DispatchService is disposing; dispatch aborted before run creation.')
     }
     const created = deps.runs.createRun({
@@ -331,7 +336,7 @@ export function createDispatchService(deps: DispatchServiceDeps): DispatchServic
       totalIterations: 1,
     })
     if (!created.ok) {
-      discardWorktree()
+      await discardWorktree()
       return created
     }
     const run = created.data.run

@@ -268,6 +268,8 @@ export type ListWorkflowRunsRequest = z.infer<typeof listWorkflowRunsRequestSche
  * the worktree's isolation tier and defaults to 'worktree'.
  */
 export const workflowDispatchRequestSchema = z.strictObject({
+  /** Include binding values for planners that cannot read shell environment variables. */
+  includeHandoffContext: z.literal(true).optional(),
   workspaceId: ipcIdSchema,
   taskId: ipcIdSchema,
   agent: ipcIdSchema,
@@ -424,6 +426,8 @@ export type WorkflowIterateResult = z.infer<typeof workflowIterateResultSchema>
  * roles (never hardcoded agent ids).
  */
 export const startFullWorkflowRequestSchema = z.strictObject({
+  /** Opt in to unattended edits for isolated implement/fix steps without an execution profile. */
+  allowWorktreeEdits: z.literal(true).optional(),
   workspaceId: ipcIdSchema,
   taskId: ipcIdSchema,
   /** AgentRegistry id of the implementer/fixer agent (free-form string). */

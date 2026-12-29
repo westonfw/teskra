@@ -156,7 +156,13 @@ async function setup(commands?: CommandRunner): Promise<Fixture> {
 
 function createCompletedRun(
   fixture: Fixture,
-  input: { runId: string; worktreeId?: string; taskId?: string; prompt?: string },
+  input: {
+    runId: string
+    worktreeId?: string
+    taskId?: string
+    prompt?: string
+    role?: 'fixer' | 'implementer' | 'reviewer'
+  },
 ) {
   const created = fixture.runs.create({
     id: input.runId,
@@ -165,6 +171,7 @@ function createCompletedRun(
     executionMode: 'orchestrated',
     runDir: join(fixture.dataRoot, 'runs', input.runId),
     status: 'completed',
+    ...(input.role === undefined ? {} : { role: input.role }),
     ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
     ...(input.worktreeId === undefined ? {} : { worktreeId: input.worktreeId }),
     ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
@@ -224,6 +231,36 @@ describe('buildCommitMessage (TASK-087 / ADR-0003)', () => {
 })
 
 describe('AutoCommitService (TASK-087)', () => {
+  it('keeps reviewers and unrelated fixers from committing to another run’s worktree', async () => {
+    const fixture = await setup()
+    const tree = requireOk(
+      await fixture.worktreeManager.create({ workspaceId: 'workspace-1', runId: 'implementation' }),
+    )
+    createCompletedRun(fixture, {
+      runId: 'implementation',
+      taskId: 'task-103',
+      worktreeId: tree.id,
+      role: 'implementer',
+    })
+    createCompletedRun(fixture, {
+      runId: 'review',
+      taskId: 'task-103',
+      worktreeId: tree.id,
+      role: 'reviewer',
+    })
+    createCompletedRun(fixture, { runId: 'fix', worktreeId: tree.id, role: 'fixer' })
+    writeFileSync(join(tree.path, 'review.txt'), 'unpublished')
+    expect(requireOk(await fixture.service.commitCompletedRun('review'))).toEqual({
+      kind: 'skipped',
+      reason: 'reviewer',
+    })
+    expect(await fixture.service.commitCompletedRun('fix')).toMatchObject({
+      ok: false,
+      error: { code: 'VALIDATION_FAILED' },
+    })
+    expect(await gitIn(fixture, tree.path, 'status', '--porcelain')).toContain('review.txt')
+  })
+
   it('commits worktree changes on run completion with agentId/taskId/runId in the message', async () => {
     const fixture = await setup()
     const worktree = requireOk(

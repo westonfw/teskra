@@ -1841,7 +1841,9 @@ describe('AgentManager permission projection (TASK-077)', () => {
       permissions: {
         // 'default', not 'plan': plan mode would also block the handoff write.
         defaultMode: 'default',
-        allow: [`Edit(${files.data.directory.replaceAll('\\', '/')}/**)`],
+        allow: [
+          `Edit(/${files.data.directory.replaceAll('\\', '/').replace(/^[A-Z]:/iu, (drive) => '/' + drive[0]!.toLowerCase())}/**)`,
+        ],
       },
     })
   })

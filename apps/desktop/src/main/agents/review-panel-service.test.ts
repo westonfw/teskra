@@ -520,6 +520,21 @@ describe('ReviewPanelService', () => {
     ])
   })
 
+  it('remembers a cancellation while the reviewer is preparing its snapshot', async () => {
+    const fixture = setup()
+    implementRun(fixture)
+    const pending = fixture.service.startPanel({
+      workspaceId: 'ws-1',
+      taskId: 'task-1',
+      reviewers: ['claude'],
+      targetRunId: 'impl-run',
+    })
+    await fixture.service.cancelPanel('panel-1')
+    expect(fixture.cancel).toHaveBeenCalledWith('review-run-1')
+    fixture.events.emit('agent.cancelled', { runId: 'review-run-1' })
+    expect(requireOk(await pending).panel.status).toBe('failed')
+  })
+
   it('fails the panel and cancels started reviewers when a reviewer cannot launch', async () => {
     const fixture = setup()
     implementRun(fixture)

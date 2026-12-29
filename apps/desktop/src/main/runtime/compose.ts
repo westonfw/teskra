@@ -102,7 +102,10 @@ import { createTaskManager } from '../tasks/task-manager'
 import { createSendTaskMessageService } from '../tasks/send-message-service'
 import { createThreadProjection } from '../tasks/thread-projection'
 import { createWorkflowDefinitionLoader } from '../workflows/definition-loader'
-import { createCriteriaGateStepExecutor } from '../workflows/criteria-gate-step-executor'
+import {
+  createCriteriaGateStepExecutor,
+  createRoundScoreReader,
+} from '../workflows/criteria-gate-step-executor'
 import { createDispatchService } from '../workflows/dispatch-service'
 import { createFullWorkflowService } from '../workflows/full-workflow-service'
 import { createWorkflowLaunchDefaultsService } from '../workflows/workflow-launch-defaults'
@@ -938,10 +941,21 @@ export async function composeTeskraRuntime(
       return resolved.data.config.decisions.shellConfirmationTimeoutMs
     },
   })
+  const roundScores = createRoundScoreReader({
+    runs: workflowRunStore,
+    panels: reviewPanelService,
+    handoffs: repositories.handoffs,
+    reviews: repositories.reviews,
+  })
   const fullWorkflowEngine = createWorkflowEngine({
     runs: workflowRunStore,
     events,
     agentManager,
+    async waitForAgentChanges(runId, worktreeId) {
+      await autoCommit.waitForRun(runId)
+      const checked = await worktreeManager.validate({ worktreeId })
+      return checked.ok && checked.data.state === 'ready'
+    },
     profileAliases: profileAliasManager,
     executors: {
       shell: createShellStepExecutor({
@@ -951,6 +965,7 @@ export async function composeTeskraRuntime(
       }),
       'review-panel': createReviewPanelStepExecutor({ panel: reviewPanelService, events }),
       'criteria-gate': createCriteriaGateStepExecutor({
+        roundScores,
         reviews: repositories.reviews,
         criteria: repositories.criteria,
       }),
@@ -996,6 +1011,7 @@ export async function composeTeskraRuntime(
     }
   }
   const fullWorkflow = createFullWorkflowService({
+    roundScores,
     runs: workflowRunStore,
     tasks: repositories.tasks,
     workspaces: repositories.workspaces,
@@ -1008,11 +1024,12 @@ export async function composeTeskraRuntime(
     git: gitManager,
     // P2-11: unbound repo-override aliases fail before the worktree side effect.
     profileAliases: profileAliasManager,
-    createController: (firstAgentRunId) => {
+    createController: (firstAgentRunId, allowWorktreeEdits) => {
       let firstConsumed = false
       return createIterationController({
         runs: workflowRunStore,
         engine: fullWorkflowEngine,
+        allowWorktreeEdits,
         registry: registeredAgents.data,
         tasks: repositories.tasks,
         taskManager,
@@ -1021,6 +1038,7 @@ export async function composeTeskraRuntime(
         events,
         promptTemplates,
         handoffs: repositories.handoffs,
+        panels: reviewPanelService,
         paths,
         createAgentRunId: () => {
           if (!firstConsumed) {
@@ -1033,6 +1051,14 @@ export async function composeTeskraRuntime(
       })
     },
   })
+  // Web shutdown drains these launches before the rest of Runtime is
+  // disposed. Share that drain so two stop requests cannot cancel twice.
+  let drainingLaunches: Promise<void> | undefined
+  const stopLaunches = (): Promise<void> =>
+    (drainingLaunches ??= Promise.all([dispatchService.dispose(), fullWorkflow.dispose()]).then(
+      () => undefined,
+    ))
+
   // TASK-137 (Milestone 26 §10): the launch dialog's default-state summary —
   // DefaultSelectionService identities + the repo full.* testCommand (trusted only).
   const workflowLaunchDefaults = createWorkflowLaunchDefaultsService({
@@ -1274,7 +1300,10 @@ export async function composeTeskraRuntime(
             ...(request.worktreeId === undefined ? {} : { worktreeId: request.worktreeId }),
           }),
         ),
-      cancelRun: ({ runId }) => workflowEngine.cancel(runId),
+      cancelRun: ({ runId }) =>
+        (fullWorkflowEngine.hasActivePass(runId) ? fullWorkflowEngine : workflowEngine).cancel(
+          runId,
+        ),
       completeRun: ({ runId }) => workflowEngine.complete(runId),
       resolveStep: ({ stepId, outcome, result }) =>
         workflowEngine.resolveStep(stepId, {
@@ -1571,9 +1600,8 @@ export async function composeTeskraRuntime(
       await retentionService.dispose()
       await workflowEngine.dispose()
       await fullWorkflowEngine.dispose()
-      await dispatchService.dispose()
+      await stopLaunches()
       await iterationController.dispose()
-      await fullWorkflow.dispose()
       // TASK-118: reject any shell confirmation still parked after the engine
       // cancels above, so its execute() promise can settle.
       shellConfirmation.dispose()
@@ -1599,7 +1627,7 @@ export async function composeTeskraRuntime(
       // throttled writes are fsynced and handles released even if the Agent
       // manager's own shutdown path bailed out early.
       runLogs.disposeAll()
-      reviewerService.dispose()
+      await reviewerService.dispose()
       reviewPanelService.dispose()
       await terminalManager.dispose()
       // TASK-102: stop interactive login sessions too (P0-2) — no orphans.
@@ -1644,7 +1672,7 @@ export async function composeTeskraRuntime(
     async stopWebExecutions() {
       closingWeb = true
       await Promise.allSettled([
-        dispatchService.dispose(),
+        stopLaunches(),
         ...[...webReviewers].map((id) => agentManager.cancel(id)),
       ])
     },

@@ -48,7 +48,7 @@ export const DEFAULT_SUMMARY = 'agent changes'
 
 export type AutoCommitOutcome =
   | { readonly kind: 'committed'; readonly commitHash: string }
-  | { readonly kind: 'skipped'; readonly reason: 'no-worktree' | 'no-changes' }
+  | { readonly kind: 'skipped'; readonly reason: 'no-worktree' | 'no-changes' | 'reviewer' }
 
 export interface AutoCommitService {
   /**
@@ -145,12 +145,28 @@ export function createAutoCommitService(deps: AutoCommitServiceDeps): AutoCommit
 
   const contextFor = (run: AgentRun, worktree: Worktree): IpcResult<GitContext> => {
     if (worktree.runId !== undefined && worktree.runId !== run.id) {
-      return fail({
-        code: 'VALIDATION_FAILED',
-        message: 'The worktree belongs to a different Agent run.',
-        retryable: false,
-        detail: `worktree=${worktree.id} record runId=${worktree.runId} requested run=${run.id}`,
-      })
+      // Full workflow fixes keep the initial implementer's worktree. A
+      // reviewer sharing that checkout must never get write authority.
+      const owner = deps.runs.getById(worktree.runId)
+      if (!owner.ok) return owner
+      if (
+        run.role !== 'fixer' ||
+        run.executionMode !== 'orchestrated' ||
+        run.workspaceId !== worktree.workspaceId ||
+        run.taskId === undefined ||
+        owner.data?.role !== 'implementer' ||
+        owner.data.executionMode !== 'orchestrated' ||
+        owner.data.workspaceId !== run.workspaceId ||
+        owner.data.taskId !== run.taskId ||
+        owner.data.worktreeId !== worktree.id
+      ) {
+        return fail({
+          code: 'VALIDATION_FAILED',
+          message: 'The worktree belongs to a different Agent run.',
+          retryable: false,
+          detail: `worktree=${worktree.id} record runId=${worktree.runId} requested run=${run.id}`,
+        })
+      }
     }
     const workspace = deps.workspaces.getById(run.workspaceId)
     if (!workspace.ok) return workspace
@@ -212,6 +228,11 @@ export function createAutoCommitService(deps: AutoCommitServiceDeps): AutoCommit
           retryable: false,
           detail: `AutoCommitService could not resolve run id=${JSON.stringify(runId)}`,
         })
+      }
+      // Reviewers either share a read-only checkout or have a disposable
+      // snapshot which ReviewerService is already discarding on exit.
+      if (run.data.role === 'reviewer') {
+        return { ok: true, data: { kind: 'skipped', reason: 'reviewer' } }
       }
       // Never commit the main workspace: runs without a worktree skip.
       if (run.data.worktreeId === undefined) {

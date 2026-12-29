@@ -1,9 +1,17 @@
-import type { CriterionResult } from '@teskra/contracts'
+import {
+  workerHandoffSchema,
+  type CriterionResult,
+  type CriterionScoreRecord,
+  type IpcResult,
+} from '@teskra/contracts'
 import { computeCriteriaReviewOutcome } from '@teskra/shared'
 
+import type { ReviewPanelService } from '../agents/review-panel-service'
 import type { CriteriaRepository } from '../db/repositories/criteria-repository'
+import type { HandoffRepository } from '../db/repositories/handoff-repository'
 import type { ReviewRepository } from '../db/repositories/review-repository'
 import type { WorkflowStepExecution, WorkflowStepExecutor } from './workflow-engine'
+import type { WorkflowRunStore } from './workflow-run-store'
 
 /**
  * CriteriaGateStepExecutor (TASK-063) — resolves a workflow definition's
@@ -39,8 +47,95 @@ export function latestCriterionScores(
   }))
 }
 
+export type RoundScoreReader = (runId: string) => IpcResult<CriterionScoreRecord[]>
+
+/**
+ * ReviewCollector attributes every round's scores to the same worktree
+ * owner. A task-wide latest score cannot prove that the reviewers in this
+ * pass actually supplied a valid handoff. Use the same evidence for the
+ * gate and the run summary, including when a cap advanced currentIteration.
+ */
+export function createRoundScoreReader(deps: {
+  readonly runs: Pick<WorkflowRunStore, 'getRun'>
+  readonly panels: Pick<ReviewPanelService, 'getPanel'>
+  readonly handoffs: Pick<HandoffRepository, 'getByRunId'>
+  readonly reviews: Pick<ReviewRepository, 'listScoresByTask'>
+}): RoundScoreReader {
+  return (runId) => {
+    const empty = { ok: true as const, data: [] }
+    const detail = deps.runs.getRun(runId)
+    if (!detail.ok) return detail
+    if (!detail.data?.run.taskId) return empty
+    const { run, steps } = detail.data
+    const iteration = steps.reduce((latest, step) => Math.max(latest, step.iteration), 0)
+    const target = steps.find(
+      (step) => step.iteration === 0 && step.nodeType === 'agent' && step.status !== 'skipped',
+    )?.result?.['agentRunId']
+    const panelId = steps.find(
+      (step) =>
+        step.iteration === iteration &&
+        step.nodeType === 'review-panel' &&
+        step.status === 'completed',
+    )?.result?.['panelId']
+    if (typeof panelId !== 'string' || typeof target !== 'string') return empty
+    const found = deps.panels.getPanel(panelId)
+    if (!found.ok) return found
+    if (
+      !found.data ||
+      found.data.panel.workflowRunId !== runId ||
+      found.data.panel.criteriaSetId !== run.criteriaSetId
+    )
+      return empty
+    const { panel, members } = found.data
+    if (panel.consensus === 'approve' && panel.aggregate?.verdict !== 'pass') return empty
+    const stored = deps.reviews.listScoresByTask(detail.data.run.taskId)
+    if (!stored.ok) return stored
+    // Scores are upserted by (runId, criterionId), preserving the FIRST
+    // createdAt. The current panel's handoff is the time boundary.
+    const rows = stored.data
+    const evidence = new Map<string, CriterionScoreRecord[]>()
+    for (const { member } of members) {
+      const record = deps.handoffs.getByRunId(member.runId)
+      if (!record.ok) return record
+      if (record.data?.parseStatus !== 'ok') return empty
+      const parsed = workerHandoffSchema.safeParse(record.data.payload)
+      if (
+        !parsed.success ||
+        parsed.data.runId !== member.runId ||
+        parsed.data.type !== 'review' ||
+        (parsed.data.targetRunId !== undefined && parsed.data.targetRunId !== target)
+      )
+        return empty
+      const scoreRunId = parsed.data.targetRunId ?? member.runId
+      const reported = new Map(
+        parsed.data.criterionScores?.map((score) => [score.criterionId, score.result]),
+      )
+      for (const [id, result] of reported) {
+        const row = rows.find(
+          (row) => row.runId === scoreRunId && row.criterionId === id && row.result === result,
+        )
+        if (!row) continue
+        const votes = evidence.get(id) ?? []
+        votes.push(row)
+        evidence.set(id, votes)
+      }
+    }
+    // A later pass cannot override another reviewer's explicit failure.
+    const selected: CriterionScoreRecord[] = []
+    for (const votes of evidence.values()) {
+      const verdict =
+        votes.find((row) => row.result === 'fail') ??
+        votes.find((row) => row.result === 'unknown') ??
+        (votes.length === members.length ? votes[0] : undefined)
+      if (verdict) selected.push(verdict)
+    }
+    return { ok: true, data: selected }
+  }
+}
+
 export function createCriteriaGateStepExecutor(deps: {
   readonly reviews: Pick<ReviewRepository, 'listScoresByTask'>
+  readonly roundScores?: RoundScoreReader
   readonly criteria: Pick<CriteriaRepository, 'listSetsByTask' | 'listCriteria'>
 }): WorkflowStepExecutor {
   return {
@@ -86,7 +181,7 @@ export function createCriteriaGateStepExecutor(deps: {
       if (!criteria.ok) {
         return Promise.resolve({ outcome: 'failure', result: { error: criteria.error.message } })
       }
-      const scores = deps.reviews.listScoresByTask(run.taskId)
+      const scores = deps.roundScores?.(run.id) ?? deps.reviews.listScoresByTask(run.taskId)
       if (!scores.ok) {
         return Promise.resolve({ outcome: 'failure', result: { error: scores.error.message } })
       }

@@ -18,7 +18,7 @@ import type { AgentRegistry } from './agent-registry'
 
 export interface ReviewerService {
   startReview(request: StartReviewRunRequest): Promise<IpcResult<ReviewRunStartResult>>
-  dispose(): void
+  dispose(): Promise<void>
 }
 
 export interface ReviewerServiceDeps {
@@ -158,8 +158,9 @@ export function createReviewerService(deps: ReviewerServiceDeps): ReviewerServic
     return { ok: true, data: { worktree: null } }
   }
 
-  const discardSnapshot = (worktreeId: string, runId: string): void => {
-    void deps.worktreeManager
+  const cleanups = new Set<Promise<void>>()
+  const discardSnapshot = (worktreeId: string, runId: string): Promise<void> => {
+    const cleanup = deps.worktreeManager
       .discard({ worktreeId, confirm: true })
       .then((discarded) => {
         if (!discarded.ok) {
@@ -172,6 +173,9 @@ export function createReviewerService(deps: ReviewerServiceDeps): ReviewerServic
       .catch((cause: unknown) => {
         logger.error({ runId, worktreeId, cause }, 'Disposable review snapshot discard threw.')
       })
+    cleanups.add(cleanup)
+    void cleanup.then(() => cleanups.delete(cleanup))
+    return cleanup
   }
 
   const cleanupFinishedReview = (runId: string): void => {
@@ -182,7 +186,7 @@ export function createReviewerService(deps: ReviewerServiceDeps): ReviewerServic
     if (!worktree.ok || worktree.data === null) return
     if (worktree.data.isolation !== 'disposable-snapshot') return
     if (worktree.data.state === 'discarded') return
-    discardSnapshot(worktree.data.id, runId)
+    void discardSnapshot(worktree.data.id, runId)
   }
 
   const subscriptions = [
@@ -267,14 +271,15 @@ export function createReviewerService(deps: ReviewerServiceDeps): ReviewerServic
       })
       if (!started.ok) {
         // Compensating action: never leave an orphan snapshot behind.
-        discardSnapshot(snapshot.data.id, runId)
+        await discardSnapshot(snapshot.data.id, runId)
         return started
       }
       return { ok: true, data: { run: started.data, isolation: 'disposable-snapshot' } }
     },
 
-    dispose() {
+    async dispose() {
       for (const unsubscribe of subscriptions.splice(0)) unsubscribe()
+      await Promise.allSettled([...cleanups])
     },
   }
 }

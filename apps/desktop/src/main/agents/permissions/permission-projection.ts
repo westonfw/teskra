@@ -73,13 +73,22 @@ const CLAUDE_PERMISSION_MODES: Record<ApprovalMode, string> = {
  * matches host-native runtimes; WSL reviewers fall back to the terminal-log
  * handoff degradation until the projection learns runtime-scoped paths.
  */
-function claudeEditGrant(grantDir: string): string {
-  return `Edit(${grantDir.replaceAll('\\', '/')}/**)`
+function claudeEditGrants(grantDir?: string): string[] {
+  if (!grantDir) return []
+  // Claude Code anchors a single slash at the settings source. Absolute
+  // rules use //, with e.g. C:\Users converted to //c/Users.
+  const path = grantDir
+    .replaceAll('\\', '/')
+    .replace(/^([a-zA-Z]):\//u, (_, drive: string) => '/' + drive.toLowerCase() + '/')
+  // Never turn path metacharacters, UNC shares or relative paths into grants.
+  if (!/^\/[^/]/u.test(path) || /[*?[\]{}()\r\n]/u.test(path) || path.split('/').includes('..'))
+    return []
+  return ['Edit(/' + path + '/**)']
 }
 
 export const CLAUDE_PERMISSION_MAPPING: AgentPermissionMapping = {
   buildConfig(profile, grantDir) {
-    const grants = grantDir === undefined ? [] : [claudeEditGrant(grantDir)]
+    const grants = claudeEditGrants(grantDir)
     return {
       kind: 'claude-code-settings',
       document: {

@@ -74,6 +74,7 @@ import type { WorkflowRunStore } from './workflow-run-store'
  */
 
 export interface WorkflowExecutionContext {
+  readonly allowWorktreeEdits?: boolean
   readonly workspaceId: string
   /**
    * Worktree isolation for agent steps. Present → agent steps launch as
@@ -177,6 +178,8 @@ export interface WorkflowEngine {
 export interface WorkflowEngineDeps {
   readonly runs: WorkflowRunStore
   readonly events: EventBus<WorkbenchEvents>
+  /** A successful agent must finish publishing its changes before downstream steps run. */
+  readonly waitForAgentChanges?: (runId: string, worktreeId: string) => Promise<boolean>
   /** Enables the default `agent` executor; without it agent nodes fail. */
   readonly agentManager?: Pick<AgentManager, 'start' | 'cancel'> &
     Partial<Pick<AgentManager, 'get'>>
@@ -359,6 +362,7 @@ function createConditionStepExecutor(): WorkflowStepExecutor {
 function createAgentStepExecutor(deps: {
   readonly agents: NonNullable<WorkflowEngineDeps['agentManager']>
   readonly events: EventBus<WorkbenchEvents>
+  readonly waitForAgentChanges: WorkflowEngineDeps['waitForAgentChanges']
   readonly profileAliases?: Pick<ProfileAliasManager, 'resolveAgentNodeProfiles'> | undefined
 }): WorkflowStepExecutor {
   /** stepId → agentRunId, for cancel routing. */
@@ -396,6 +400,12 @@ function createAgentStepExecutor(deps: {
         // when its turn ends. Interactive mode returns to the prompt instead
         // and the run (and with it the whole workflow) never completes.
         mode: 'exec',
+        // Only human-authorized development steps in a dedicated worktree.
+        // Preserve explicit execution profile policies and reviewer isolation.
+        ...(context.allowWorktreeEdits &&
+          context.worktreeId &&
+          (node.role === 'implementer' || node.role === 'fixer') &&
+          !resolvedNodeProfiles?.executionProfileId && { approvalMode: 'safe-auto' as const }),
         ...(context.agentRunId === undefined ? {} : { runId: context.agentRunId }),
         ...(node.role === undefined ? {} : { role: node.role }),
         ...(run.taskId === undefined ? {} : { taskId: run.taskId }),
@@ -413,7 +423,7 @@ function createAgentStepExecutor(deps: {
           ? {}
           : { environment: resolvedNodeProfiles.env }),
       }
-      const executed = (async (): Promise<StepCompletion> => {
+      const launched = (async (): Promise<StepCompletion> => {
         const started = await deps.agents.start(request)
         if (!started.ok) {
           return { outcome: 'failure', result: { error: started.error.message } }
@@ -482,6 +492,27 @@ function createAgentStepExecutor(deps: {
           }
         })
       })()
+      const executed =
+        deps.waitForAgentChanges === undefined
+          ? launched
+          : launched.then(async (completion) => {
+              const id = completion.result?.['agentRunId']
+              if (
+                completion.outcome === 'success' &&
+                typeof id === 'string' &&
+                context.worktreeId !== undefined &&
+                !(await deps.waitForAgentChanges?.(id, context.worktreeId))
+              ) {
+                return {
+                  outcome: 'failure',
+                  result: {
+                    agentRunId: id,
+                    error: 'The task worktree is unavailable or contains uncommitted changes.',
+                  },
+                } satisfies StepCompletion
+              }
+              return completion
+            })
       inFlight.set(step.id, executed)
       const cleanup = (): void => {
         inFlight.delete(step.id)
@@ -515,7 +546,9 @@ function createAgentStepExecutor(deps: {
   }
 }
 
-export function createWorkflowEngine(deps: WorkflowEngineDeps): WorkflowEngine {
+export function createWorkflowEngine(
+  deps: WorkflowEngineDeps,
+): WorkflowEngine & { hasActivePass(runId: string): boolean } {
   const logger = getLogger('runtime')
   const conditionExecutor = createConditionStepExecutor()
   const agentExecutor =
@@ -524,6 +557,7 @@ export function createWorkflowEngine(deps: WorkflowEngineDeps): WorkflowEngine {
       : createAgentStepExecutor({
           agents: deps.agentManager,
           events: deps.events,
+          waitForAgentChanges: deps.waitForAgentChanges,
           profileAliases: deps.profileAliases,
         })
   const passes = new Map<string, PassState>()
@@ -969,5 +1003,5 @@ export function createWorkflowEngine(deps: WorkflowEngineDeps): WorkflowEngine {
     },
   }
 
-  return engine
+  return { ...engine, hasActivePass: (runId: string) => passes.has(runId) }
 }

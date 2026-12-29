@@ -225,7 +225,7 @@ export function createReviewCollector(deps: ReviewCollectorDeps): ReviewCollecto
           runId: scoreRunId,
           criterionId: criterion.id,
           result,
-          evidence: entry?.evidence ?? UNREVIEWED_EVIDENCE,
+          evidence: entry === undefined ? UNREVIEWED_EVIDENCE : (entry.evidence ?? []),
         },
         now(),
       )

@@ -91,7 +91,7 @@ export interface ReviewPanelService {
   getPanel(panelId: string): IpcResult<ReviewPanelResult | null>
   listPanels(taskId: string): IpcResult<ReviewPanel[]>
   /** Best-effort: cancels every still-active reviewer Run of the panel. */
-  cancelPanel(panelId: string): void
+  cancelPanel(panelId: string): void | Promise<void>
   dispose(): void
 }
 
@@ -237,8 +237,11 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
 
   /** runId → terminal status listener, for panels waiting on convergence. */
   const waiters = new Map<string, (status: AgentRun['status']) => void>()
-  /** panelId → reviewer run ids, for cancelPanel. */
-  const activeRuns = new Map<string, Set<string>>()
+  /** A disposable reviewer snapshot can still be preparing at cancellation. */
+  const activeRuns = new Map<
+    string,
+    { ids: Set<string>; cancelled: boolean; launching: Promise<void[]> }
+  >()
 
   const subscriptions = [
     deps.events.subscribe('agent.completed', ({ runId }) => waiters.get(runId)?.('completed')),
@@ -442,6 +445,26 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
         if (!handoff.ok) return handoff
         previousHandoff = buildHandoffContext(handoff.data)
       }
+      let scoreTarget: string | undefined
+      if (request.workflowRunId && request.targetWorktreeId) {
+        // Full-workflow implementations are committed before testing. Both
+        // the original checkout and a disposable snapshot can have a clean
+        // index, even when the task has a substantial diff.
+        const target = deps.worktrees.getById(request.targetWorktreeId)
+        if (!target.ok) return target
+        scoreTarget = target.data?.runId
+        const base = target.data?.baseBranch
+        const branch =
+          base && /^[\p{L}\p{N}._][\p{L}\p{N}._/-]*$/u.test(base)
+            ? `the base branch ${JSON.stringify(base)}`
+            : 'the base branch'
+        previousHandoff = [
+          `Review all committed task changes from the merge base with ${branch} through HEAD. A clean working tree is expected. Inspect the changed files directly if Git is unavailable.`,
+          previousHandoff,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      }
 
       const panelId = createPanelId()
       const created = deps.reviews.createPanel({
@@ -451,6 +474,12 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
         ...(confirmed === undefined ? {} : { criteriaSetId: confirmed.id }),
       })
       if (!created.ok) return created
+      const active = {
+        ids: new Set<string>(),
+        cancelled: false,
+        launching: Promise.resolve<void[]>([]),
+      }
+      activeRuns.set(panelId, active)
       emitPanel(created.data)
 
       // Launch every reviewer in parallel. All prompts are rendered here —
@@ -468,9 +497,13 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
       }
       const launched: Launched[] = []
       let launchError: IpcResult<never> | undefined
-      await Promise.all(
+      active.launching = Promise.all(
         request.reviewers.map(async (agentId, index) => {
           if (launchError !== undefined) return
+          if (active.cancelled) {
+            launchError = invalid('Review was cancelled.', `Cancelled before launch: ${panelId}`)
+            return
+          }
           const runId = runIds[index] as string
           const runFiles = deps.paths.runFiles(runId)
           if (!runFiles.ok) {
@@ -504,6 +537,16 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
               return
             }
             prompt = rendered.data.content
+            // A read-only reviewer cannot rely on shell access to query env.
+            // The worktree owner remains the merge target across fix rounds.
+            if (scoreTarget)
+              prompt += [
+                '',
+                'Write the review JSON with the file editing tool. Shell commands may be unavailable.',
+                'Include these exact fields in addition to summary, findings and criterionScores:',
+                JSON.stringify({ runId, targetRunId: scoreTarget, type: 'review' }),
+                'Use a string summary. Use arrays for findings and criterionScores, and an array of strings for each evidence field. Omit all other fields.',
+              ].join('\n')
           }
           const started = await deps.reviewer.startReview({
             workspaceId: request.workspaceId,
@@ -520,11 +563,15 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
             launchError = started
             return
           }
+          active.ids.add(started.data.run.id)
+          if (active.cancelled) await deps.agents.cancel(started.data.run.id)
           launched.push({ agentId, runId: started.data.run.id, isolation: started.data.isolation })
         }),
       )
+      await active.launching
 
       if (launchError !== undefined) {
+        activeRuns.delete(panelId)
         // Compensating action: never let a partial panel run short of its
         // requested reviewers — cancel whoever started, then fail the panel.
         for (const runId of runIds) waiters.delete(runId)
@@ -541,8 +588,6 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
         return launchError
       }
 
-      const memberRuns = new Set<string>()
-      activeRuns.set(panelId, memberRuns)
       const members: { id: string; agentId: string; runId: string; isolation: ReviewIsolation }[] =
         []
       for (const entry of launched) {
@@ -553,7 +598,6 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
           agentId: entry.agentId,
         })
         if (!added.ok) return added
-        memberRuns.add(entry.runId)
         members.push({
           id: added.data.id,
           agentId: entry.agentId,
@@ -673,14 +717,18 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
       return { ok: true, data: panels.data.map(toPublicPanel) }
     },
 
-    cancelPanel(panelId) {
-      const runIds = activeRuns.get(panelId)
-      if (runIds === undefined) return
-      for (const runId of runIds) {
-        void deps.agents.cancel(runId).catch((cause: unknown) => {
-          logger.error({ panelId, runId, cause }, 'Panel reviewer cancel threw.')
-        })
-      }
+    async cancelPanel(panelId) {
+      const active = activeRuns.get(panelId)
+      if (!active || active.cancelled) return
+      active.cancelled = true
+      await Promise.allSettled([
+        active.launching,
+        ...[...active.ids].map((runId) =>
+          deps.agents.cancel(runId).catch((cause: unknown) => {
+            logger.error({ panelId, runId, cause }, 'Panel reviewer cancel threw.')
+          }),
+        ),
+      ])
     },
 
     dispose() {

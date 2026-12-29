@@ -154,9 +154,19 @@ describe('Claude Code permission projection (TASK-077)', () => {
     ).toEqual({
       permissions: {
         defaultMode: 'default',
-        allow: ['Edit(C:/Users/u/.teskra/runs/r-1/**)'],
+        allow: ['Edit(//c/Users/u/.teskra/runs/r-1/**)'],
       },
     })
+  })
+
+  it('uses a root-anchored absolute rule and never grants a directory glob', () => {
+    const config = (path: string) =>
+      CLAUDE_PERMISSION_MAPPING.buildConfig?.(profile('read-only'), path)?.document
+    expect(config('/tmp/test user/runs/run1')).toEqual({
+      permissions: { defaultMode: 'default', allow: ['Edit(//tmp/test user/runs/run1/**)'] },
+    })
+    for (const path of ['../run', '/tmp/*/runs/run1', '//host/share/run'])
+      expect(config(path)).toEqual({ permissions: { defaultMode: 'default' } })
   })
 
   it('omits empty rule lists from the settings document', () => {
@@ -178,7 +188,9 @@ describe('Claude Code permission projection (TASK-077)', () => {
     expect(JSON.parse(readFileSync(configPath as string, 'utf8'))).toEqual({
       permissions: {
         defaultMode: 'default',
-        allow: [`Edit(${dir.replaceAll('\\', '/')}/**)`],
+        allow: [
+          `Edit(/${dir.replaceAll('\\', '/').replace(/^[A-Z]:/iu, (drive) => '/' + drive[0]!.toLowerCase())}/**)`,
+        ],
         deny: ['Bash(git push *)'],
       },
     })

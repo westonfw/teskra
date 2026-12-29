@@ -59,7 +59,7 @@ export function createReviewPanelStepExecutor(deps: {
         panels.set(step.id, panelId)
         // The engine already cancelled this step: forward it immediately.
         if (cancelRequested.has(step.id)) {
-          deps.panel.cancelPanel(panelId)
+          void deps.panel.cancelPanel(panelId)
         }
       })
       try {
@@ -68,6 +68,9 @@ export function createReviewPanelStepExecutor(deps: {
           taskId: run.taskId,
           reviewers: node.agents,
           workflowRunId: run.id,
+          // Read this round's handoff (the worktree row still names the
+          // initial implementer). Scores stay attributed to the worktree.
+          ...(context.agentRunId === undefined ? {} : { targetRunId: context.agentRunId }),
           ...(context.worktreeId === undefined ? {} : { targetWorktreeId: context.worktreeId }),
         })
         if (!started.ok) {
@@ -102,7 +105,7 @@ export function createReviewPanelStepExecutor(deps: {
         cancelRequested.add(stepId)
         return
       }
-      deps.panel.cancelPanel(panelId)
+      return deps.panel.cancelPanel(panelId)
     },
   }
 }

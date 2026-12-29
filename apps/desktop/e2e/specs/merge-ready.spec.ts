@@ -67,15 +67,22 @@ test.describe('Merge Ready navigation', () => {
 
       const workspace = await openAndSwitchWorkspace(page, repoDir)
       await page.evaluate(
-        async ({ runtime, nodePath }) => {
+        async ({ runtime, nodePath, workspaceId }) => {
           const overridden = await window.teskra.agent.setExecutableOverride({
             agentId: 'fake',
             runtime,
             path: nodePath,
           })
           if (!overridden.ok) throw new Error(overridden.error.message)
+          // Only trust the temporary repository created above. Otherwise
+          // the launch ignores its fake agents and selects host defaults.
+          const trusted = await window.teskra.workspace.updateTrust({
+            id: workspaceId,
+            trustLevel: 'trusted',
+          })
+          if (!trusted.ok) throw new Error(trusted.error.message)
         },
-        { runtime: workspace.runtime, nodePath: process.execPath },
+        { runtime: workspace.runtime, nodePath: process.execPath, workspaceId: workspace.id },
       )
       await page.getByRole('menuitem', { name: 'Tasks' }).click()
       await page.getByRole('button', { name: 'Create Task' }).click()
@@ -102,6 +109,15 @@ test.describe('Merge Ready navigation', () => {
       // TASK-137 two-state launcher: the button opens the summary dialog;
       // its OK button actually starts the run.
       const launchDialog = page.getByRole('dialog', { name: 'Start full workflow' })
+      // The custom command in the launch summary confirms that the
+      // temporary repo's fake-only override was actually loaded.
+      await expect(launchDialog).toContainText('git --version')
+      // Confirm the test command through the launcher. Repo defaults
+      // otherwise park every round on a shell confirmation (TASK-118).
+      await launchDialog.getByText('Change').click()
+      await launchDialog
+        .getByPlaceholder('Default: npm test or repo definition')
+        .fill('git --version')
       await launchDialog.getByRole('button', { name: 'Start', exact: true }).click()
       await expect
         .poll(
@@ -115,14 +131,12 @@ test.describe('Merge Ready navigation', () => {
           },
           { timeout: 180_000, intervals: [2_000] },
         )
-        .toMatch(/^(completed|failed|needs_user_review)$/u)
+        .toMatch(/^(completed|needs_user_review)$/u)
 
       // The topbar resolves the live branch from git status, not the
       // (possibly empty) open-time snapshot.
       await expect(page.locator('.workbench-topbar')).toContainText('main', { timeout: 15_000 })
 
-      // Home → Merge Ready lists the workflow's worktree; clicking it opens
-      // the owning Run's drawer on the Runs page.
       // Home → Merge Ready lists the workflow's worktree; clicking it opens
       // the owning Run's drawer on the Runs page.
       await page.getByRole('menuitem', { name: 'Home' }).click()

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import {
   DEFAULT_ITERATION_POLICY,
+  workerHandoffSchema,
   type IpcResult,
   type IterationPolicy,
   type Task,
@@ -16,6 +17,7 @@ import {
 } from '@teskra/contracts'
 
 import type { AgentRegistry } from '../agents/agent-registry'
+import type { ReviewPanelService } from '../agents/review-panel-service'
 import type { CriteriaRepository } from '../db/repositories/criteria-repository'
 import type { HandoffRepository } from '../db/repositories/handoff-repository'
 import type { TaskRepository } from '../db/repositories/task-repository'
@@ -102,6 +104,7 @@ export interface IterationController {
 }
 
 export interface IterationControllerDeps {
+  readonly allowWorktreeEdits?: boolean
   readonly runs: WorkflowRunStore
   readonly engine: WorkflowEngine
   readonly registry: Pick<AgentRegistry, 'get'>
@@ -114,6 +117,7 @@ export interface IterationControllerDeps {
   readonly promptTemplates?: Pick<PromptTemplateService, 'render'>
   /** Previous-round handoff lookup for the 'fix' prompt (ADR-0004). */
   readonly handoffs?: Pick<HandoffRepository, 'getByRunId'>
+  readonly panels?: Pick<ReviewPanelService, 'getPanel'>
   readonly paths?: TeskraPaths
   readonly createAgentRunId?: () => string
   /**
@@ -485,15 +489,53 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
         }
         let previousHandoff: string | undefined
         if (!isFirstRound && deps.handoffs !== undefined) {
-          const previousRunId = agentStepOf(detail.data, run.currentIteration - 1)?.result?.[
-            'agentRunId'
-          ]
+          const prior = run.currentIteration - 1
+          const previousRunId = agentStepOf(detail.data, prior)?.result?.['agentRunId']
+          const feedback: string[] = []
           if (typeof previousRunId === 'string') {
             const handoff = deps.handoffs.getByRunId(previousRunId)
             if (!handoff.ok) return handoff
             const summary = handoff.data?.payload?.['summary']
-            previousHandoff = typeof summary === 'string' ? summary : undefined
+            if (typeof summary === 'string') feedback.push(summary.slice(0, 2000))
           }
+          for (const step of detail.data.steps) {
+            if (step.iteration !== prior || step.status === 'skipped') continue
+            if (step.nodeType === 'shell' && step.status === 'failed') {
+              const test = run.definition.steps.find((node) => node.id === step.nodeId)
+              const exitCode = step.result?.['exitCode']
+              if (test?.type === 'shell' && typeof exitCode === 'number')
+                feedback.push(
+                  `Test failed (exit ${String(exitCode)}). Reproduce with: ${test.command}`,
+                )
+            }
+            const panelId = step.result?.['panelId']
+            if (step.nodeType !== 'review-panel' || typeof panelId !== 'string' || !deps.panels)
+              continue
+            const reviewed = deps.panels.getPanel(panelId)
+            if (!reviewed.ok) return reviewed
+            if (reviewed.data?.panel.workflowRunId !== run.id) continue
+            for (const { member } of reviewed.data.members) {
+              const record = deps.handoffs.getByRunId(member.runId)
+              if (!record.ok) return record
+              const parsed = workerHandoffSchema.safeParse(record.data?.payload)
+              if (
+                !parsed.success ||
+                parsed.data.type !== 'review' ||
+                parsed.data.runId !== member.runId
+              )
+                continue
+              const review = parsed.data
+              feedback.push(
+                `Review feedback: ${JSON.stringify({
+                  summary: review.summary,
+                  findings: review.findings,
+                  criteria: review.criterionScores?.filter((score) => score.result !== 'pass'),
+                  blockers: review.blockers,
+                })}`,
+              )
+            }
+          }
+          if (feedback.length) previousHandoff = feedback.join('\n').slice(0, 8000)
         }
         const runFiles = deps.paths.runFiles(agentRunId)
         if (!runFiles.ok) return runFiles
@@ -531,6 +573,7 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
         workspaceId: request.workspaceId,
         ...(request.worktreeId === undefined ? {} : { worktreeId: request.worktreeId }),
         agentRunId,
+        ...(deps.allowWorktreeEdits && request.worktreeId && { allowWorktreeEdits: true }),
         ...(prompt === undefined ? {} : { prompt }),
         ...(request.model === undefined ? {} : { model: request.model }),
         ...(stepRuntime === undefined ? {} : { runtime: stepRuntime }),
