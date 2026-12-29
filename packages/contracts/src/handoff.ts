@@ -61,7 +61,28 @@ export const handoffCriterionScoreSchema = z.strictObject({
 })
 export type HandoffCriterionScore = z.infer<typeof handoffCriterionScoreSchema>
 
+// Evidence is data. A reported command never authorizes the host to run it.
+export const agentTestReportSchema = z.strictObject({
+  commands: z
+    .array(
+      commandEvidenceSchema.extend({
+        command: z.string().trim().min(1).max(1024),
+        detail: z.string().trim().min(1).max(1024),
+      }),
+    )
+    .max(16),
+  uncovered: z.array(z.string().trim().min(1).max(500)).max(12),
+})
+export type AgentTestReport = z.infer<typeof agentTestReportSchema>
 export const workerHandoffSchema = z.strictObject({
+  testReport: agentTestReportSchema.optional(),
+  testVerification: z
+    .strictObject({
+      runId: z.string().min(1),
+      verdict: z.enum(['pass', 'fail', 'unknown']),
+      reason: z.string().trim().min(1).max(1024),
+    })
+    .optional(),
   runId: z.string(),
   type: handoffTypeSchema,
   summary: z.string(),

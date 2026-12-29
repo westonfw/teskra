@@ -2,6 +2,7 @@ import type {
   AgentDefinition,
   AgentWorkflowNode,
   IpcResult,
+  TestStrategy,
   WorkflowDefinition,
 } from '@teskra/contracts'
 
@@ -129,15 +130,41 @@ function extractNodeProfiles(node: AgentWorkflowNode): FullWorkflowNodeProfiles 
   }
 }
 
-/** The 8-node DAG snapshot persisted on every default full workflow run. */
-export function buildDefaultFullWorkflowDefinition(config: FullWorkflowConfig): WorkflowDefinition {
+/** Persist shell steps only for explicit commands and legacy desktop runs. */
+export function buildDefaultFullWorkflowDefinition(
+  config: FullWorkflowConfig,
+  testStrategy?: TestStrategy,
+): WorkflowDefinition {
   const ids = FULL_WORKFLOW_NODE_IDS
+  const shell = testStrategy === undefined || testStrategy === 'command'
+  const tests: WorkflowDefinition['steps'] = shell
+    ? [
+        {
+          id: ids.testImplement,
+          type: 'shell',
+          command: config.testCommand,
+          runOn: 'first',
+          dependsOn: [ids.implement],
+          ...(config.shellRequireConfirmation === true ? { requireConfirmation: true } : {}),
+        },
+        {
+          id: ids.testFix,
+          type: 'shell',
+          command: config.testCommand,
+          runOn: 'subsequent',
+          dependsOn: [ids.fix],
+          ...(config.shellRequireConfirmation === true ? { requireConfirmation: true } : {}),
+        },
+      ]
+    : []
   return {
     id: DEFAULT_FULL_WORKFLOW_ID,
-    description:
-      'TASK-063 default full workflow: Implement → Test → Review → Criteria Gate (round 1), ' +
-      'Fix → Test → Review → Criteria Gate (later rounds); the FAIL loop is driven by the ' +
-      'IterationController safety caps (plan §124), not by graph cycles.',
+    ...(testStrategy && { testStrategy }),
+    description: shell
+      ? 'Implement or fix → Test command → Review → Criteria Gate'
+      : testStrategy === 'auto'
+        ? 'Implement or fix and test → Review changes and test evidence → Criteria Gate'
+        : 'Implement or fix → Review → Criteria Gate (tests skipped by request)',
     steps: [
       {
         id: ids.implement,
@@ -155,35 +182,20 @@ export function buildDefaultFullWorkflowDefinition(config: FullWorkflowConfig): 
         runOn: 'subsequent',
         ...nodeProfileFields(config.fixerProfiles ?? config.implementerProfiles),
       },
-      {
-        id: ids.testImplement,
-        type: 'shell',
-        command: config.testCommand,
-        runOn: 'first',
-        dependsOn: [ids.implement],
-        ...(config.shellRequireConfirmation === true ? { requireConfirmation: true } : {}),
-      },
-      {
-        id: ids.testFix,
-        type: 'shell',
-        command: config.testCommand,
-        runOn: 'subsequent',
-        dependsOn: [ids.fix],
-        ...(config.shellRequireConfirmation === true ? { requireConfirmation: true } : {}),
-      },
+      ...tests,
       {
         id: ids.reviewImplement,
         type: 'review-panel',
         agents: [...config.reviewers],
         runOn: 'first',
-        dependsOn: [ids.testImplement],
+        dependsOn: [shell ? ids.testImplement : ids.implement],
       },
       {
         id: ids.reviewFix,
         type: 'review-panel',
         agents: [...config.reviewers],
         runOn: 'subsequent',
-        dependsOn: [ids.testFix],
+        dependsOn: [shell ? ids.testFix : ids.fix],
       },
       {
         id: ids.gateImplement,

@@ -149,6 +149,115 @@ describe('Full workflow through the composed runtime', () => {
     30000,
   )
 
+  it.each([
+    'command failure',
+    'degraded failure',
+    'missing failure',
+    'legacy failure',
+    'review failure',
+    'stale',
+    'skip',
+  ])(
+    'treats reported commands as data and checks only current test evidence (%s)',
+    async (scenario) => {
+      const { script, criterionId, request, git, repo } = await fixture()
+      if (scenario === 'review failure') {
+        const prompts = join(repo, '.teskra', 'prompts')
+        mkdirSync(prompts, { recursive: true })
+        writeFileSync(join(prompts, 'fix.md'), 'Custom fix without handoff placeholder')
+        writeFileSync(join(prompts, 'review.md'), 'Custom review without handoff placeholder')
+        await git(repo, 'add', '--force', '.teskra/prompts')
+        await git(repo, 'commit', '-m', 'Custom templates')
+      }
+      const testStrategy = scenario === 'skip' ? 'skip' : 'auto'
+      writeFileSync(
+        script,
+        `
+        const fs=require('node:fs')
+        const {TESKRA_RUN_ID:runId,TESKRA_HANDOFF_PATH:path,TESKRA_REVIEW_TARGET_RUN_ID:targetRunId}=process.env
+        const scenario=${JSON.stringify(scenario)}
+        const file='owner.txt'
+        let handoff
+        if(targetRunId){
+          const owner=fs.readFileSync(file,'utf8')
+          const fail=['review failure','missing failure'].includes(scenario)&&targetRunId===owner
+          handoff={runId,targetRunId,type:'review',summary:'Verified changed files',findings:[],
+            criterionScores:[{criterionId:${JSON.stringify(criterionId)},result:'pass'}],
+            testVerification:{runId:scenario==='stale'?'wrong-run':owner,verdict:fail?'fail':'pass',reason:fail?'wrong test selection':'verified'}}
+        }else{
+          const first=!fs.existsSync(file)
+          fs.writeFileSync(file,runId)
+          if(scenario==='missing failure'&&first){
+            console.log('PRIVATE_BROKEN_SUMMARY')
+            return
+          }
+          const fail=['command failure','degraded failure'].includes(scenario)&&first
+          handoff={runId,type:'implementation',summary:'Implemented',
+            tests:scenario==='legacy failure'&&first?[{name:'fixture',passed:false,detail:'legacy validation error'}]:[],
+            testReport:{commands:[{command:'git tag never-execute-reported-commands',exitCode:fail?1:0,detail:fail?'failed parsing result':'1 test passed'}],uncovered:[]}}
+          if (scenario==='degraded failure'&&first){
+            delete handoff.testReport.uncovered
+            handoff.summary='PRIVATE_BROKEN_SUMMARY'
+          }
+        }
+        fs.writeFileSync(path,JSON.stringify(handoff))
+      `,
+      )
+      const result = unwrap(
+        await runtime.workflow.startFullWorkflow({
+          workspaceId: request.workspaceId,
+          taskId: request.taskId,
+          implementer: request.implementer,
+          reviewers: request.reviewers,
+          policy: request.policy,
+          testStrategy,
+        }),
+      )
+      const summary = unwrap(await runtime.workflow.runSummary({ runId: result.run.id }))
+      expect(result.stopReason).toBe('passed')
+      const retry = scenario.endsWith('failure')
+      expect(result.rounds).toBe(retry ? 2 : 1)
+      expect(summary.steps.some((s) => s.nodeType === 'shell')).toBe(false)
+      expect(await git(result.worktree.path, 'tag', '--list')).toBe('')
+      const agents = unwrap(runtime.agent.list({ taskId: request.taskId }))
+      const prompts = agents.filter((a) => a.role === 'reviewer').map((a) => a.prompt)
+      const panel = summary.steps.find(
+        (s) =>
+          s.nodeType === 'review-panel' &&
+          s.status === 'completed' &&
+          s.iteration === result.rounds - 1,
+      )
+      if (scenario === 'skip') {
+        expect(prompts[0]).toContain('skipped automatic tests')
+        expect(panel?.result?.['testVerdict']).toBeUndefined()
+        return
+      }
+      expect(prompts.every((p) => p?.includes('testVerification'))).toBe(true)
+      expect(agents.find((a) => a.role === 'implementer')?.prompt).toContain('testReport')
+      expect(panel?.result?.['testVerdict']).toBe(scenario === 'stale' ? 'unknown' : 'pass')
+      if (retry) {
+        const fix = agents.find((a) => a.role === 'fixer')
+        expect(fix?.prompt).toContain('testReport')
+        expect(fix?.prompt).not.toContain('PRIVATE_BROKEN_SUMMARY')
+        expect(prompts.join('')).not.toContain('PRIVATE_BROKEN_SUMMARY')
+        if (scenario === 'review failure') {
+          expect(fix?.prompt).toContain('Custom fix')
+          expect(prompts[0]).toContain('Custom review')
+        }
+        const reasons: Record<string, string> = {
+          'command failure': 'failed parsing result',
+          'legacy failure': 'legacy validation error',
+          'degraded failure': '重新提交完整报告',
+          'review failure': 'wrong test selection',
+          'missing failure': 'wrong test selection',
+        }
+        expect(fix?.prompt).toContain(reasons[scenario])
+        expect(prompts.some((p) => p?.includes(fix!.id))).toBe(true)
+      }
+    },
+    30000,
+  )
+
   it('routes cancellation to the engine driving the child process', async () => {
     const { script, request } = await fixture()
     writeFileSync(script, 'setInterval(()=>{},1000)')

@@ -42,6 +42,7 @@ import { type InternalAppError, toPublicError } from '../errors'
 import { getLogger } from '../logger'
 import type { TeskraPaths } from '../paths'
 import type { PromptTemplateService } from '../prompts/prompt-template-service'
+import { redactSecrets } from '../redact'
 import { trustedRepoRoot } from '../workspace/trust'
 
 /**
@@ -87,7 +88,9 @@ export interface ReviewPanelService {
    * still converges. Only when every reviewer is unable to review does the
    * panel end 'failed'.
    */
-  startPanel(request: StartReviewPanelRequest): Promise<IpcResult<ReviewPanelResult>>
+  startPanel(
+    request: StartReviewPanelRequest & { readonly workflowTestInstructions?: string },
+  ): Promise<IpcResult<ReviewPanelResult>>
   getPanel(panelId: string): IpcResult<ReviewPanelResult | null>
   listPanels(taskId: string): IpcResult<ReviewPanel[]>
   /** Best-effort: cancels every still-active reviewer Run of the panel. */
@@ -443,7 +446,16 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
       if (implementRunId.data !== undefined) {
         const handoff = deps.handoffs.getByRunId(implementRunId.data)
         if (!handoff.ok) return handoff
-        previousHandoff = buildHandoffContext(handoff.data)
+        // Missing handoffs contain terminal.log excerpts that must not be
+        // forwarded to the reviewer as implementation evidence.
+        if (
+          handoff.data?.parseStatus === 'ok' &&
+          handoff.data.runId === implementRunId.data &&
+          handoff.data.payload?.['runId'] === implementRunId.data
+        ) {
+          const context = buildHandoffContext(handoff.data)
+          if (context) previousHandoff = String(redactSecrets(context))
+        }
       }
       let scoreTarget: string | undefined
       if (request.workflowRunId && request.targetWorktreeId) {
@@ -545,9 +557,10 @@ export function createReviewPanelService(deps: ReviewPanelServiceDeps): ReviewPa
                 'Write the review JSON with the file editing tool. Shell commands may be unavailable.',
                 'Include these exact fields in addition to summary, findings and criterionScores:',
                 JSON.stringify({ runId, targetRunId: scoreTarget, type: 'review' }),
-                'Use a string summary. Use arrays for findings and criterionScores, and an array of strings for each evidence field. Omit all other fields.',
+                'Use a string summary. Use arrays for findings and criterionScores, and an array of strings for each evidence field. Omit unrequested fields.',
               ].join('\n')
           }
+          if (request.workflowTestInstructions) prompt += '\n\n' + request.workflowTestInstructions
           const started = await deps.reviewer.startReview({
             workspaceId: request.workspaceId,
             agentType: agentId,

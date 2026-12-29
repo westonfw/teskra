@@ -481,6 +481,45 @@ describe('FullWorkflowService (TASK-063)', () => {
     expect(summary.ok).toBe(false)
   })
 
+  it.each(['auto', 'skip'] as const)(
+    'persists %s without a runnable shell override',
+    async (testStrategy) => {
+      const fixture = setup({ overrideDefinition: true })
+      const started = await fixture.service.start({
+        workspaceId: 'ws-1',
+        taskId: 'task-1',
+        testStrategy,
+      })
+      if (!started.ok) throw new Error(started.error.message)
+      expect(started.data.stopReason).toBe('passed')
+      const detail = getRun(fixture.store, started.data.run.id)
+      expect(detail.run.definition.testStrategy).toBe(testStrategy)
+      expect(detail.run.definition.steps.some((node) => node.type === 'shell')).toBe(false)
+      expect(
+        detail.run.definition.steps.find((node) => node.id === 'review-implement')?.dependsOn,
+      ).toEqual(['implement'])
+      expect(
+        detail.run.definition.steps.find((node) => node.id === 'review-fix')?.dependsOn,
+      ).toEqual(['fix'])
+      expect(fixture.shellCalls).toEqual([])
+      expect(fixture.worktreeCreates[0]?.agentId).toBe('fake-impl')
+    },
+  )
+
+  it('does not accept ambiguous test strategies when invoked in-process', async () => {
+    const fixture = setup()
+    for (const strategy of [
+      { testStrategy: 'auto', testCommand: 'npm test' },
+      { testStrategy: 'skip', testCommand: 'npm test' },
+      { testStrategy: 'command' },
+    ] as const) {
+      expect(
+        (await fixture.service.start({ workspaceId: 'ws-1', taskId: 'task-1', ...strategy })).ok,
+      ).toBe(false)
+    }
+    expect(fixture.worktreeCreates).toHaveLength(0)
+  })
+
   it('honors a repo-local full.yaml override for agent ids and the test command', async () => {
     const fixture = setup({ overrideDefinition: true })
     const started = await fixture.service.start({ workspaceId: 'ws-1', taskId: 'task-1' })

@@ -9,6 +9,7 @@ import type {
 } from '@teskra/contracts'
 
 import { migrateDatabase } from '../db/migrations'
+import { createHandoffRepository } from '../db/repositories/handoff-repository'
 import { createTaskRepository } from '../db/repositories/task-repository'
 import { createWorkflowRunRepository } from '../db/repositories/workflow-run-repository'
 import { createWorkspaceRepository } from '../db/repositories/workspace-repository'
@@ -88,7 +89,13 @@ function setup(
   const engine = createWorkflowEngine({
     runs: store,
     events,
-    executors: { 'review-panel': createReviewPanelStepExecutor({ panel, events }) },
+    executors: {
+      'review-panel': createReviewPanelStepExecutor({
+        panel,
+        events,
+        handoffs: createHandoffRepository(connection),
+      }),
+    },
   })
   return { engine, store, panel, events }
 }

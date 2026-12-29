@@ -884,7 +884,11 @@ export async function composeTeskraRuntime(
     agentManager,
     profileAliases: profileAliasManager,
     executors: {
-      'review-panel': createReviewPanelStepExecutor({ panel: reviewPanelService, events }),
+      'review-panel': createReviewPanelStepExecutor({
+        panel: reviewPanelService,
+        events,
+        handoffs: repositories.handoffs,
+      }),
     },
   })
   const dispatchService = createDispatchService({
@@ -963,7 +967,11 @@ export async function composeTeskraRuntime(
         artifacts: artifactStore,
         confirmation: shellConfirmation,
       }),
-      'review-panel': createReviewPanelStepExecutor({ panel: reviewPanelService, events }),
+      'review-panel': createReviewPanelStepExecutor({
+        panel: reviewPanelService,
+        events,
+        handoffs: repositories.handoffs,
+      }),
       'criteria-gate': createCriteriaGateStepExecutor({
         roundScores,
         reviews: repositories.reviews,

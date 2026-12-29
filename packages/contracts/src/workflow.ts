@@ -166,7 +166,10 @@ export type WorkflowNode = z.infer<typeof workflowNodeSchema>
  * per-iteration runOn connectivity) are enforced by
  * `validateWorkflowDefinition` in @teskra/shared.
  */
+export const testStrategySchema = z.enum(['auto', 'command', 'skip'])
+export type TestStrategy = z.infer<typeof testStrategySchema>
 export const workflowDefinitionSchema = z.strictObject({
+  testStrategy: testStrategySchema.optional(),
   id: z.string().min(1),
   description: z.string().optional(),
   steps: z.array(workflowNodeSchema).min(1),
@@ -425,23 +428,30 @@ export type WorkflowIterateResult = z.infer<typeof workflowIterateResultSchema>
  * definition (ADR-0005) and finally from the AgentRegistry's declared default
  * roles (never hardcoded agent ids).
  */
-export const startFullWorkflowRequestSchema = z.strictObject({
-  /** Opt in to unattended edits for isolated implement/fix steps without an execution profile. */
-  allowWorktreeEdits: z.literal(true).optional(),
-  workspaceId: ipcIdSchema,
-  taskId: ipcIdSchema,
-  /** AgentRegistry id of the implementer/fixer agent (free-form string). */
-  implementer: ipcIdSchema.optional(),
-  /** AgentRegistry ids of the review-panel reviewers. */
-  reviewers: z.array(ipcIdSchema).min(1).optional(),
-  /** Shell step command for the Build/Test step (default 'npm test'). */
-  testCommand: z.string().min(1).max(IPC_NAME_MAX).optional(),
-  /** Worktree isolation tier (defaults to 'worktree'; always orchestrated, ADR-0002). */
-  isolation: worktreeIsolationSchema.optional(),
-  model: ipcIdSchema.optional(),
-  /** Iteration safety-cap overrides (plan §124). */
-  policy: iterationPolicySchema.partial().optional(),
-})
+export const startFullWorkflowRequestSchema = z
+  .strictObject({
+    testStrategy: testStrategySchema.optional(),
+    /** Opt in to unattended edits for isolated implement/fix steps without an execution profile. */
+    allowWorktreeEdits: z.literal(true).optional(),
+    workspaceId: ipcIdSchema,
+    taskId: ipcIdSchema,
+    /** AgentRegistry id of the implementer/fixer agent (free-form string). */
+    implementer: ipcIdSchema.optional(),
+    /** AgentRegistry ids of the review-panel reviewers. */
+    reviewers: z.array(ipcIdSchema).min(1).optional(),
+    /** Shell step command for the Build/Test step (default 'npm test'). */
+    testCommand: z.string().min(1).max(IPC_NAME_MAX).optional(),
+    /** Worktree isolation tier (defaults to 'worktree'; always orchestrated, ADR-0002). */
+    isolation: worktreeIsolationSchema.optional(),
+    model: ipcIdSchema.optional(),
+    /** Iteration safety-cap overrides (plan §124). */
+    policy: iterationPolicySchema.partial().optional(),
+  })
+  .refine(
+    (s) =>
+      s.testStrategy === undefined ||
+      (s.testStrategy === 'command' ? !!s.testCommand?.trim() : s.testCommand === undefined),
+  )
 export type StartFullWorkflowRequest = z.infer<typeof startFullWorkflowRequestSchema>
 
 export const fullWorkflowLaunchDefaultsRequestSchema = z.strictObject({

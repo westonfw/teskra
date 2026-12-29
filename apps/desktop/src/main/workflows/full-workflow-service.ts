@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import {
   DEFAULT_ITERATION_POLICY,
+  startFullWorkflowRequestSchema,
   type DiffFile,
   type DiffFileStatus,
   type DiffPatchResult,
@@ -222,6 +223,16 @@ export function createFullWorkflowService(deps: FullWorkflowServiceDeps): FullWo
   const executeStart = async (
     request: StartFullWorkflowRequest,
   ): Promise<IpcResult<FullWorkflowStartResult>> => {
+    // The Web host invokes this service in-process without the IPC schema.
+    if (
+      request.testStrategy !== undefined &&
+      !startFullWorkflowRequestSchema.safeParse(request).success
+    ) {
+      return invalid(
+        'Invalid workflow parameters or test command.',
+        'The workflow request did not meet the launch schema.',
+      )
+    }
     const task = deps.tasks.getById(request.taskId)
     if (!task.ok) return task
     if (task.data === null) {
@@ -345,7 +356,7 @@ export function createFullWorkflowService(deps: FullWorkflowServiceDeps): FullWo
       }
     }
 
-    const definition = buildDefaultFullWorkflowDefinition(config)
+    const definition = buildDefaultFullWorkflowDefinition(config, request.testStrategy)
     // P2-11: an unbound alias must fail BEFORE the worktree side effect (and
     // before any earlier DAG node runs). Without a wired resolver the check
     // is deferred to the engine's pass-start backstop, which fails closed.

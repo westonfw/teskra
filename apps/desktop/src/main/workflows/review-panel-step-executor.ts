@@ -1,7 +1,14 @@
 import type { WorkbenchEvents } from '@teskra/contracts'
 
 import type { ReviewPanelService } from '../agents/review-panel-service'
+import type { HandoffRepository } from '../db/repositories/handoff-repository'
 import type { EventBus } from '../events/event-bus'
+import {
+  assessTestReviews,
+  implementationTestFailure,
+  matchingHandoff,
+  reviewTestInstructions,
+} from './test-strategy'
 import type { WorkflowStepExecution, WorkflowStepExecutor } from './workflow-engine'
 
 /**
@@ -26,6 +33,7 @@ import type { WorkflowStepExecution, WorkflowStepExecutor } from './workflow-eng
  * (ADR-0006) cannot execute this node.
  */
 export function createReviewPanelStepExecutor(deps: {
+  readonly handoffs: Pick<HandoffRepository, 'getByRunId'>
   readonly panel: Pick<ReviewPanelService, 'startPanel' | 'cancelPanel' | 'getPanel'>
   readonly events: EventBus<WorkbenchEvents>
 }): WorkflowStepExecutor {
@@ -63,7 +71,30 @@ export function createReviewPanelStepExecutor(deps: {
         }
       })
       try {
+        const { testStrategy } = run.definition
+        const implementationId = context.agentRunId
+        let workflowTestInstructions: string | undefined
+        let testsFailed = false
+        let withheld = false
+        if (testStrategy === 'auto') {
+          if (!implementationId)
+            return {
+              outcome: 'failure',
+              result: { error: 'No implementation run for test verification.' },
+            }
+          const record = deps.handoffs.getByRunId(implementationId)
+          if (!record.ok) return { outcome: 'failure', result: { error: record.error.message } }
+          const implementation = matchingHandoff(record.data, implementationId, 'implementation')
+          testsFailed = !!implementationTestFailure(record.data, implementationId)
+          const report = reviewTestInstructions(implementationId, implementation)
+          workflowTestInstructions = report.prompt
+          withheld = report.withheld
+        } else if (testStrategy === 'skip') {
+          workflowTestInstructions =
+            'The user explicitly skipped automatic tests. Do not run tests or assume success. Review the code and score each acceptance criterion independently.'
+        }
         const started = await deps.panel.startPanel({
+          ...(workflowTestInstructions && { workflowTestInstructions }),
           workspaceId: context.workspaceId,
           taskId: run.taskId,
           reviewers: node.agents,
@@ -78,17 +109,42 @@ export function createReviewPanelStepExecutor(deps: {
         }
         const { panel } = started.data
         panels.set(step.id, panel.id)
+        const consensus = panel.consensus ?? 'mixed'
+        const verdict = panel.aggregate?.verdict
+        const tests =
+          testStrategy === 'auto' && implementationId
+            ? assessTestReviews(
+                deps.handoffs,
+                started.data,
+                node.agents,
+                implementationId,
+                withheld,
+              )
+            : undefined
+        if (tests && !tests.ok)
+          return { outcome: 'failure', result: { panelId: panel.id, error: tests.error.message } }
         if (panel.status !== 'completed') {
           return {
             outcome: 'failure',
-            result: { panelId: panel.id, error: 'The review panel did not converge.' },
+            result: {
+              panelId: panel.id,
+              error: 'The review panel did not converge.',
+              ...tests?.data,
+            },
           }
         }
-        const consensus = panel.consensus ?? 'mixed'
-        const verdict = panel.aggregate?.verdict
+        // Explicit failures send the round back for a fix, even if the code
+        // itself was approved. Unknown evidence is handled at Web delivery.
+        const approve =
+          consensus === 'approve' && !testsFailed && tests?.data.testVerdict !== 'fail'
         return {
-          outcome: consensus === 'approve' ? 'approve' : 'changes_requested',
-          result: { panelId: panel.id, consensus, ...(verdict === undefined ? {} : { verdict }) },
+          outcome: approve ? 'approve' : 'changes_requested',
+          result: {
+            panelId: panel.id,
+            consensus,
+            ...(verdict === undefined ? {} : { verdict }),
+            ...tests?.data,
+          },
         }
       } finally {
         capture()

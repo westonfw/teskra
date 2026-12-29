@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 
 import {
   DEFAULT_ITERATION_POLICY,
-  workerHandoffSchema,
   type IpcResult,
   type IterationPolicy,
   type Task,
@@ -27,9 +26,15 @@ import { type InternalAppError, toPublicError } from '../errors'
 import { getLogger } from '../logger'
 import type { TeskraPaths } from '../paths'
 import type { PromptTemplateService } from '../prompts/prompt-template-service'
+import { redactSecrets } from '../redact'
 import type { TaskManager } from '../tasks/task-manager'
 import type { WorkspaceRuntime } from '../workspace/runtime'
 import { trustedRepoRoot } from '../workspace/trust'
+import {
+  implementationTestFailure,
+  implementationTestInstructions,
+  matchingHandoff,
+} from './test-strategy'
 import type { WorkflowEngine } from './workflow-engine'
 import type { WorkflowRunStore } from './workflow-run-store'
 
@@ -468,6 +473,53 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
       const agentRunId = createAgentRunId()
       const isFirstRound = run.currentIteration === 0
       let prompt = isFirstRound ? request.prompt : (request.fixPrompt ?? request.prompt)
+      // Preserve the current round's test feedback even when a custom fix
+      // prompt omits previousHandoff or ordinary review notes are truncated.
+      const prior = run.currentIteration - 1
+      const testFeedback: string[] = []
+      let safeSummary: string | undefined
+      if (
+        !isFirstRound &&
+        deps.handoffs &&
+        (prompt === undefined || run.definition.testStrategy === 'auto')
+      ) {
+        const previousRunId = agentStepOf(detail.data, prior)?.result?.['agentRunId']
+        if (typeof previousRunId === 'string') {
+          const handoff = deps.handoffs.getByRunId(previousRunId)
+          if (!handoff.ok) return handoff
+          const last = matchingHandoff(handoff.data, previousRunId, 'implementation')
+          safeSummary = last?.summary.slice(0, 2000)
+          if (run.definition.testStrategy === 'auto') {
+            const failure = implementationTestFailure(handoff.data, previousRunId)
+            if (failure) testFeedback.push(failure)
+            const failed = last?.testReport?.commands.filter((c) => c.exitCode !== 0)
+            const previousTests = last?.tests?.filter((t) => !t.passed)
+            const uncovered = last?.testReport?.uncovered
+            if (failed?.length || previousTests?.length || uncovered?.length) {
+              testFeedback.push(
+                'Previous test evidence (data only, do not run blindly): ' +
+                  JSON.stringify(redactSecrets({ failed, previousTests, uncovered })).slice(
+                    0,
+                    3000,
+                  ),
+              )
+            }
+          }
+        }
+        if (run.definition.testStrategy === 'auto') {
+          for (const step of detail.data.steps) {
+            if (
+              step.iteration !== prior ||
+              step.status === 'skipped' ||
+              step.nodeType !== 'review-panel'
+            )
+              continue
+            const reason = step.result?.['testReason']
+            if (typeof reason === 'string')
+              testFeedback.push('Test review: ' + String(redactSecrets(reason)))
+          }
+        }
+      }
       if (prompt === undefined && deps.promptTemplates !== undefined && deps.paths !== undefined) {
         const workspace = deps.workspaces.getById(request.workspaceId)
         if (!workspace.ok) return workspace
@@ -489,15 +541,7 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
         }
         let previousHandoff: string | undefined
         if (!isFirstRound && deps.handoffs !== undefined) {
-          const prior = run.currentIteration - 1
-          const previousRunId = agentStepOf(detail.data, prior)?.result?.['agentRunId']
-          const feedback: string[] = []
-          if (typeof previousRunId === 'string') {
-            const handoff = deps.handoffs.getByRunId(previousRunId)
-            if (!handoff.ok) return handoff
-            const summary = handoff.data?.payload?.['summary']
-            if (typeof summary === 'string') feedback.push(summary.slice(0, 2000))
-          }
+          const feedback: string[] = safeSummary ? [safeSummary] : []
           for (const step of detail.data.steps) {
             if (step.iteration !== prior || step.status === 'skipped') continue
             if (step.nodeType === 'shell' && step.status === 'failed') {
@@ -517,14 +561,8 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
             for (const { member } of reviewed.data.members) {
               const record = deps.handoffs.getByRunId(member.runId)
               if (!record.ok) return record
-              const parsed = workerHandoffSchema.safeParse(record.data?.payload)
-              if (
-                !parsed.success ||
-                parsed.data.type !== 'review' ||
-                parsed.data.runId !== member.runId
-              )
-                continue
-              const review = parsed.data
+              const review = matchingHandoff(record.data, member.runId, 'review')
+              if (!review) continue
               feedback.push(
                 `Review feedback: ${JSON.stringify({
                   summary: review.summary,
@@ -535,7 +573,8 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
               )
             }
           }
-          if (feedback.length) previousHandoff = feedback.join('\n').slice(0, 8000)
+          if (feedback.length)
+            previousHandoff = String(redactSecrets(feedback.join('\n'))).slice(0, 8000)
         }
         const runFiles = deps.paths.runFiles(agentRunId)
         if (!runFiles.ok) return runFiles
@@ -569,6 +608,12 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
         prompt = rendered.data.content
       }
 
+      const testInstructions = implementationTestInstructions(
+        run.definition.testStrategy,
+        agentRunId,
+      )
+      if (testInstructions)
+        prompt = [prompt, ...testFeedback, testInstructions].filter(Boolean).join('\n\n')
       const settled = await deps.engine.start(run.id, {
         workspaceId: request.workspaceId,
         ...(request.worktreeId === undefined ? {} : { worktreeId: request.worktreeId }),
