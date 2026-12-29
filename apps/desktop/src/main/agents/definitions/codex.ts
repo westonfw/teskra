@@ -7,6 +7,7 @@ export const CODEX_AGENT: AgentDefinition = {
   capabilities: {
     interactive: true,
     headless: true,
+    nativeProtocol: 'codex',
     resume: true,
     // Deliberately false: Codex's `--sandbox read-only` cannot write ANY file,
     // so a read-only reviewer could never write its handoff (ADR-0004) —

@@ -48,10 +48,29 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
     }
 
     const first = await controller.newPage()
+    // Simulate pairing before an executable becomes available. Recovery goes
+    // through the real authorized detection endpoint and state synchronization.
+    let missing = true
+    await first.route(/\/api\/(?:pair|state|detectAgents)$/, async (route) => {
+      if (route.request().url().endsWith('/detectAgents')) missing = false
+      if (!missing) return route.continue()
+      const response = await route.fetch()
+      if (!response.ok()) return route.fulfill({ response })
+      const json = await response.json()
+      json.data.agents = []
+      json.data.agentChecks[0].status = 'not-found'
+      await route.fulfill({ response, json })
+    })
     await authorize(first, url, code)
     await action(first, 'new').click()
-    await first.locator('.selectors select').first().selectOption({ label: 'Test Agent' })
+    await visible(first.getByText(/没找到命令/))
     await message(first).fill('审批后检查文档')
+    await expect(action(first, 'create')).toBeDisabled()
+    await action(first, 'detect').click()
+    await visible(first.getByText(/已检测到，可新建对话/))
+    await expect(action(first, 'create')).toBeEnabled()
+    await expect(message(first)).toHaveValue('审批后检查文档')
+    await first.locator('.selectors select').first().selectOption({ label: 'Test Agent' })
     await action(first, 'create').click()
     await visible(action(first, 'allow'))
     await message(first).fill('核对登录流程')
@@ -69,7 +88,7 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
     const readerCode = await pair('read')
     await authorize(reader, url, readerCode)
     await visible(reader.locator('div.approval'))
-    for (const write of ['allow', 'deny', 'send', 'new', 'interrupt'])
+    for (const write of ['allow', 'deny', 'send', 'new', 'interrupt', 'detect'])
       await expect(action(reader, write)).toHaveCount(0)
     await clip(reader)
     await revoke(readerCode)

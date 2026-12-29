@@ -56,10 +56,11 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
     }
   }, [refresh])
 
-  const name = (type: string) => host.agents.find((a) => a.agentType === type)?.name ?? type
+  const tools = host.agentChecks.filter((a) => a.headless)
+  const name = (type: string) => host.agentChecks.find((a) => a.agentType === type)?.name ?? type
   const title = (id: string) => tasks.find((t) => t.id === id)?.title ?? id
   const selectedTask = taskId || tasks[0]?.id || ''
-  const agentType = agent || host.agents[0]?.agentType || ''
+  const agentType = agent || tools[0]?.agentType || ''
   const parents = jobs.filter((j) => j.status === 'running' && j.depth < 3)
   const key = (job: MailDispatch) => job.id + '/' + String(job.attempt)
   const parent = parents.find((j) => key(j) === parentKey)
@@ -69,7 +70,7 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
     !!prompt.trim() &&
     (!parentKey || !!parent) &&
     tasks.some((t) => t.id === selectedTask) &&
-    host.agents.some((a) => a.agentType === agentType)
+    tools.some((a) => a.agentType === agentType)
 
   async function perform(action: string, send: () => Promise<unknown>) {
     if (blocked) return
@@ -118,7 +119,7 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
       <div className="mail-scroll">
         {ready &&
           host.role === 'control' &&
-          (tasks.length && host.agents.length ? (
+          (tasks.length && tools.length ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault()
@@ -152,7 +153,12 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
                     disabled={blocked}
                     onChange={(e) => setAgent(e.target.value)}
                   >
-                    {host.agents.map((a) => (
+                    {!tools.some((a) => a.agentType === agentType) && (
+                      <option disabled value={agentType}>
+                        工具不可用，请重新选择
+                      </option>
+                    )}
+                    {tools.map((a) => (
                       <option key={a.agentType} value={a.agentType}>
                         {a.name}
                       </option>

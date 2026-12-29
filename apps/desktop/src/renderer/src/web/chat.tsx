@@ -16,6 +16,7 @@ import type { NativeEvent, WebSnapshot } from '@teskra/contracts'
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { errorMessage, operation, type RequestOf } from './client'
 import { choose, refresh, useDesk, type Conversation } from './store'
+import { AgentChecks } from './agent-checks'
 
 interface ChatProps {
   host: WebSnapshot
@@ -30,6 +31,12 @@ function submitKey(e: KeyboardEvent<HTMLTextAreaElement>, submit: () => void) {
 
 export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspaceId: string }) {
   const [agent, setAgent] = useState(host.agents[0]?.agentType ?? '')
+  // A first successful scan enables the empty form. Never silently send a
+  // draft for an unavailable tool to a different provider after a rescan.
+  useLayoutEffect(() => {
+    if (!agent && host.agents[0]) setAgent(host.agents[0].agentType)
+  }, [agent, host.agents])
+  const unavailable = !host.agents.some((a) => a.agentType === agent)
   const [account, setAccount] = useState('')
   const [text, setText] = useState('')
   const [pending, setPending] = useState(false)
@@ -40,7 +47,7 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
     enabled &&
     !pending &&
     text.trim() &&
-    host.agents.some((a) => a.agentType === agent) &&
+    !unavailable &&
     (!account || profiles.some((p) => p.id === account))
 
   async function start() {
@@ -74,7 +81,7 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
         <p>选择 Agent 并发送首条指令。文件改动会保留在这个会话的 Git 工作树中。</p>
         <div className="selectors">
           <label>
-            Agent
+            AI 工具
             <select
               value={agent}
               onChange={(e) => {
@@ -83,7 +90,11 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
               }}
               disabled={!enabled || pending || !host.agents.length}
             >
-              {!host.agents.length && <option>没有可用的 Agent</option>}
+              {unavailable && (
+                <option disabled value={agent}>
+                  {agent ? '工具不可用，请重新选择' : '没有可用的工具'}
+                </option>
+              )}
               {host.agents.map((a) => (
                 <option key={a.agentType} value={a.agentType}>
                   {a.name}
@@ -96,9 +107,14 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
             <select
               value={account}
               onChange={(e) => setAccount(e.target.value)}
-              disabled={!enabled || pending}
+              disabled={!enabled || pending || unavailable}
             >
-              <option value="">主机默认账号</option>
+              <option value="">默认档案或本机 CLI</option>
+              {account && !profiles.some((p) => p.id === account) && (
+                <option disabled value={account}>
+                  账号不可用，请重新选择
+                </option>
+              )}
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -107,6 +123,7 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
             </select>
           </label>
         </div>
+        <AgentChecks host={host} enabled={enabled && !pending} expanded={unavailable} />
         <div className="compose">
           <textarea
             aria-label="消息"
@@ -260,7 +277,7 @@ export function Chat({ host, chat, enabled }: ChatProps & { chat: Conversation }
   const blocked = !enabled || pending || status === 'uncertain'
   const queue = !!turnId || status === 'paused' || !!queuedMessages.length
   const canSteer = agent?.canSteer && !!turnId && !pendingRequestId
-  const canSend = !blocked && !!draft.trim()
+  const canSend = !blocked && !!agent && !!draft.trim()
   const hasInput = host.role === 'control'
 
   async function command(type: RequestOf<'command'>['type'], allow?: boolean) {
@@ -296,12 +313,13 @@ export function Chat({ host, chat, enabled }: ChatProps & { chat: Conversation }
       <Transcript chat={chat} name={agent?.name ?? session.agentType} />
       <div className="dock">
         <div className="measure">
+          {hasInput && !agent && <AgentChecks host={host} enabled={enabled && !pending} expanded />}
           {status === 'uncertain' && (
             <div className="notice danger" role="alert">
               上一轮投递结果未知。请先在主机核对，避免重复执行。
               {hasInput && (
                 <button
-                  disabled={!enabled || pending}
+                  disabled={!enabled || pending || !agent}
                   data-action="resume"
                   onClick={() => {
                     if (
@@ -382,7 +400,7 @@ export function Chat({ host, chat, enabled }: ChatProps & { chat: Conversation }
                 {status === 'paused' && !turnId && (
                   <button
                     data-action="resume"
-                    disabled={blocked}
+                    disabled={blocked || !agent}
                     onClick={() => void command('resume')}
                   >
                     <PlayCircleOutlined />

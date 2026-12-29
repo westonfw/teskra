@@ -17,6 +17,7 @@ export const webRequests = {
   mailExecute: z.strictObject({ ...mail, reviewers: z.array(id).min(1).max(4).optional() }),
   pair: z.strictObject({ code: id }),
   state: z.strictObject({}),
+  detectAgents: z.strictObject({}),
   logout: z.strictObject({}),
   create: z.strictObject({
     workspaceId: id,
@@ -56,12 +57,22 @@ export const webRequests = {
   }),
 }
 export type WebRole = 'control' | 'read'
+/** Safe diagnostics only. Never send executable paths, raw CLI output or login details. */
+export interface WebAgentCheck {
+  agentType: string
+  name: string
+  status: 'ready' | 'not-found' | 'check-failed' | 'unsupported' | 'no-adapter'
+  version?: string
+  minimum?: string
+  headless: boolean
+}
 export interface WebSnapshot {
   version: 1
   role: WebRole
   credentialAvailable: boolean
   workspaces: { id: string; name: string }[]
   agents: { agentType: string; name: string; canSteer: boolean }[]
+  agentChecks: WebAgentCheck[]
   profiles: { id: string; name: string; agentType: string }[]
   sessions: NativeSession[]
 }
@@ -73,6 +84,7 @@ interface Responses {
   mailExecute: MailDispatch
   pair: WebSnapshot
   state: WebSnapshot
+  detectAgents: void
   logout: void
   create: NativeSession
   read: NativePage

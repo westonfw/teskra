@@ -216,7 +216,7 @@ function Navigation({ host, close }: { host: WebSnapshot; close: () => void }) {
         </div>
         <span>
           {host.role === 'control' ? '可操作' : '只读设备'} ·{' '}
-          {host.credentialAvailable ? '凭据可用' : '凭据存储不可用'}
+          {host.credentialAvailable ? '凭据可用' : '使用主机 CLI 登录 · 桌面密钥库未启用'}
         </span>
         <button
           data-action="logout"

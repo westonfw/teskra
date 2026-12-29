@@ -5,6 +5,8 @@ import type { TeskraRuntime } from '../runtime/facade'
 import { requireWeb, unwrap, WebFault, failure } from '../web/common'
 import { turnApprovals } from './approvals'
 import { openNativeProvider, type NativeProvider } from './providers'
+import { ProviderHandshakeError } from './providers/compatibility'
+import { ProviderTurnError } from './providers/common'
 import { bindAccount, checkGuard, fingerprint, hasCapacity, type AgentTarget } from './resources'
 import { createSessionStore } from './session-store'
 
@@ -27,7 +29,7 @@ export function createNativeController(
   services: RuntimeServices,
   runtime: TeskraRuntime,
   roots: Workspace[],
-  agents: AgentTarget[],
+  agents: () => readonly AgentTarget[],
   wake: () => void,
   open = openNativeProvider,
 ) {
@@ -102,8 +104,8 @@ export function createNativeController(
     return found
   }
   function target(agentType: string) {
-    const agent = agents.find((a) => a.agentType === agentType)
-    requireWeb(agent, '当前主机没有可用的原生适配器，请核对 CLI 版本。')
+    const agent = agents().find((a) => a.agentType === agentType)
+    requireWeb(agent, '当前主机无法使用此工具，请重新检测并查看工具状态。')
     return agent
   }
   function list() {
@@ -119,7 +121,7 @@ export function createNativeController(
         jobs.has(s.id) ||
         survivors.has(s.id) ||
         terminals.has(s.id) ||
-        !agents.some((a) => a.agentType === s.agentType)
+        !agents().some((a) => a.agentType === s.agentType)
       )
         continue
       jobs.set(
@@ -181,6 +183,7 @@ export function createNativeController(
     services.nativeSlots.set(id, s)
     wake()
     let status: 'completed' | 'interrupted' | 'failed' | 'uncertain' = 'failed'
+    let failureLabel = '无法启动工具，请在执行主机检查 CLI、登录状态和账号目录。'
     let connected = true
     let pid: number | undefined
     function append(kind: string, text: string) {
@@ -226,6 +229,12 @@ export function createNativeController(
       if (connected && store.get(id).providerSessionId === provider.providerSessionId)
         status = result
     } catch (error) {
+      if (error instanceof ProviderHandshakeError)
+        failureLabel = '工具握手失败，无法确认协议、账号目录或权限设置。请重新检测并检查 CLI 配置。'
+      if (error instanceof ProviderTurnError) {
+        status = 'failed'
+        failureLabel = error.message
+      }
       failure(error)
     } finally {
       slot.closing = true
@@ -254,7 +263,7 @@ export function createNativeController(
       const labels = {
         completed: '本轮完成。',
         interrupted: '已中断，队列暂停。',
-        failed: '启动失败，请检查 CLI 版本、账号和登录状态。',
+        failed: failureLabel + ' 恢复队列不会重发本条消息。',
         uncertain: '无法确认本轮是否完成，请先核对执行结果。',
       }
       store.finish(id, epoch, turnId, status, labels[status])
@@ -275,9 +284,19 @@ export function createNativeController(
     async function start() {
       const old = store.list(workspaceId).find((s) => s.id === id)
       if (old) return old
-      const checkout =
-        unwrap(services.repositories.worktrees.getByRunId(id)) ??
-        unwrap(await runtime.worktree.create({ workspaceId, runId: id, agentId: agentType }))
+      let checkout = unwrap(services.repositories.worktrees.getByRunId(id))
+      if (!checkout) {
+        const created = await runtime.worktree.create({
+          workspaceId,
+          runId: id,
+          agentId: agentType,
+        })
+        requireWeb(
+          created.ok,
+          '无法创建独立工作树。请确认仓库已有提交、当前在命名分支上，且主机可写入工作树目录。',
+        )
+        checkout = created.data
+      }
       requireWeb(checkout.workspaceId === workspaceId && checkout.isolation === 'worktree')
       authorize()
       return store.create({
@@ -310,12 +329,11 @@ export function createNativeController(
     const { sessionId: id, epoch, turnId, operationId, type, text } = input
     const s = get(id)
     requireWeb(s.epoch === epoch, '宿主已重启，请刷新。')
-    const agent = target(s.agentType)
     if (type === 'send') {
       const binding = await bindAccount(
         services,
         workspace(s.workspaceId),
-        agent,
+        target(s.agentType),
         s.accountProfileId,
       )
       authorize()
@@ -329,7 +347,7 @@ export function createNativeController(
     if (type === 'resume') {
       requireWeb(!terminals.has(id) && !jobs.has(id))
       const root = workspace(s.workspaceId)
-      const account = await bindAccount(services, root, agent, s.accountProfileId)
+      const account = await bindAccount(services, root, target(s.agentType), s.accountProfileId)
       verify(id, account.identity)
       const digest = await checkGuard(services, store, s, root, tree(s), true)
       requireWeb(!terminals.has(id))
@@ -349,10 +367,7 @@ export function createNativeController(
       slot.approvals.reply(input.requestId, input.allow, operationId)
       return
     }
-    requireWeb(
-      type === 'interrupt' || (text && agent.canSteer && slot.provider.canSteer),
-      '当前 Agent 不支持插话。',
-    )
+    requireWeb(type === 'interrupt' || (text && slot.provider.canSteer), '当前 Agent 不支持插话。')
     if (!store.reserve(id, epoch, turnId, operationId, type, text ?? '')) return
     if (type === 'interrupt') slot.approvals.cancel()
     const control = type === 'interrupt' ? slot.provider.interrupt() : slot.provider.steer(text!)

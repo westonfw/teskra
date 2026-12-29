@@ -14,6 +14,22 @@ npm run web -- --workspace "/path/to/repo" --trust
 
 默认使用桌面端的数据根。启动时会升级数据库并恢复中断记录，同一数据根只能有一个宿主。试用时可先将 `TESKRA_HOME` 指向独立绝对目录，此时桌面已有的工作区、任务和账号档案不会自动复制。切换前先退出原宿主。Web 和桌面均须使用支持当前数据库版本的构建。Web 需要 Node 22 能加载的 better-sqlite3 和 node-pty。出现原生模块加载故障时，在 Node 22 的独立检出中运行 `npm ci` 并通过 `npm run test:web` 验证。
 
+## AI 工具检测
+
+真实会话从 `npm run web` 启动。独立文件 `dist/session-lab.html` 只模拟对话，`npm run dev` 打开 Electron 桌面版。
+
+使用 nvm 时，首次在项目目录运行 `nvm install 22`，之后每个新终端先运行 `nvm use`。完成构建后可运行 `node scripts/check-web-provider.mjs codex --list` 在临时仓库检测所有工具，不会向模型发送消息。该检查使用独立数据目录。实际主机中配置的可执行文件覆盖路径以网页检测结果为准。
+
+在「新建隔离会话」展开「AI 工具检测」。控制设备可点击「重新检测」跳过缓存。主机根据 AgentRegistry 的声明逐项检测，不执行由浏览器指定的命令。
+
+| 现象 | 处理方式 |
+| --- | --- |
+| 没找到命令或版本检测失败 | 在启动服务的终端运行对应的 `codex --version`、`claude --version` 或 `kimi --version`。检查主机 PATH 和桌面设置中的可执行文件覆盖路径。修改 PATH 后请重启服务。 |
+| 版本不兼容或握手失败 | Codex CLI 从 0.180.0 到 1.0.0 之前、Claude Code 从 2.1.358 到 3.0.0 之前的稳定版可尝试握手。新版本还需确认协议与权限策略。下表列出真实验证过的版本。 |
+| 未接入原生对话 | 工具可以具有不同能力。例如 Kimi Code 安装后可在收件箱中执行任务，暂未接入 Web 多轮对话。 |
+| 能选工具但无法登录 | 先在主机登录 CLI。优先使用所选档案或兼容的默认档案。无档案时使用主机上的 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR` 绝对路径，未设置时使用 CLI 的常规用户目录。切换目录后需新建会话。原生管道不会自动转交主机的 API 密钥。 |
+| 无法创建工作树 | 检查仓库是否有提交、是否位于命名分支，以及工作树目录的写权限。 |
+
 ## 使用方式
 
 - 选择仓库，新建隔离会话。首条消息会进入独立工作树。Enter 排队，Shift + Enter 换行，支持插话时按 Ctrl + Enter 或 ⌘ + Enter。Codex 只向当前轮次插话。Claude 支持排队。主动中断将暂停队列。
@@ -47,11 +63,12 @@ npm run web -- --workspace /srv/repo --origin https://work.example.org:7443 --bi
 | 两轮交付 | 工作流、自动提交时序、评审快照、评分、同名产物隔离 | 真实 Git、SQLite 及编排服务，使用测试 CLI |
 | Windows 11 和 WSL2 | 待实机验证 | 路径、账号隔离、启动及进程树清理均未勾选。WSL 使用发行版内的独立 Node 宿主 |
 
-CLI 版本不匹配时关闭对应原生入口，保留桌面 exec 与终端。生产使用前还需核实账号适用的服务条款，参见 [Claude Code 使用说明](https://code.claude.com/docs/en/legal-and-compliance)。保留原有自动提交策略，临时评审快照清理时后台提交可能记录 Git 告警。发生告警请核对对应 Run 的评审与交付状态。
+原生入口不可用时保留桌面 exec 与终端。生产使用前还需核实账号适用的服务条款，参见 [Claude Code 使用说明](https://code.claude.com/docs/en/legal-and-compliance)。保留原有自动提交策略，临时评审快照清理时后台提交可能记录 Git 告警。发生告警请核对对应 Run 的评审与交付状态。
 
 同一 Linux 环境的回归结果如下。
 
-- 234 个 Vitest 文件通过，共 2,767 项通过，3 项跳过。另行开启的两个真实额度探针均通过。
+- 236 个 Vitest 文件通过，共 2,808 项通过，3 项跳过。另行开启的两个真实额度探针均通过。
+- 工具检测更新后，用 Chrome 分别选择本机 Codex 和 Claude Code，两者均通过配对、重新检测和真实回复验证。使用测试工具模拟空列表，重新检测后保留草稿并可发送。本机未安装 Kimi，未做其真实执行验证。
 - Chrome 桌面与移动宽度浏览器测试、HTTPS 配对和撤销、构建、类型检查、格式、Lint、任务文档一致性与 Electron 安全基线均通过。
 - Electron 全套第一次运行通过 26 项。账号切换场景引用了已过期的固定重置时间，改用相对窗口后单独复跑和 Playwright `--last-failed` 均通过。桌面回归在 X11 软件渲染下执行。
 
@@ -64,11 +81,13 @@ npm run test:web:tls
 
 前者要求 Playwright Chromium，已安装 Chrome 时可设置 `TESKRA_WEB_BROWSER=chrome`。后者要求 OpenSSL 和已构建的 Web 产物。两者均不请求模型。
 
-以下命令需要执行主机的真实 CLI 登录。标有 `--live`、`--controls` 的测试会消耗模型额度。后者对临时仓库请求写入并拒绝，随后验证中断。只在获得授权时运行。
+以下命令需要执行主机的真实 CLI 登录。`--live`、`--browser` 和 `--controls` 会消耗模型额度。`--browser` 通过浏览器配对、检测、选择工具并核对一轮回复。`--controls` 对临时仓库请求写入并拒绝，随后验证中断。只在获得授权时运行。
 
 ```bash
 node scripts/check-web-provider.mjs codex --live
 node scripts/check-web-provider.mjs claude --live
+node scripts/check-web-provider.mjs codex --browser
+node scripts/check-web-provider.mjs claude --browser
 node scripts/check-web-provider.mjs codex --controls
 node scripts/check-web-provider.mjs claude --controls
 TESKRA_LIVE_QUOTA_TEST=1 npm run test:unit -- apps/desktop/src/main/native/providers/providers.test.ts

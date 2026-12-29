@@ -500,6 +500,44 @@ aside,
 .selectors select {
   font-weight: 400;
 }
+.agent-checks {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--quiet);
+}
+.agent-checks > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agent-checks button {
+  background: transparent;
+  padding: 5px 0;
+  border: none;
+  color: var(--teal);
+}
+.check-list {
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8fafb;
+  display: grid;
+  gap: 8px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.check-list strong {
+  color: var(--ink);
+  font-weight: 600;
+  margin-right: 8px;
+}
+.check-list p {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
 .compose {
   border: 1px solid #c7d2da;
   border-radius: 14px;

@@ -3,9 +3,40 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { runWebFixture } from './web-fixture.mjs'
 const [agentType, mode] = process.argv.slice(2)
-if (!['--list', '--live', '--controls', '--interrupt'].includes(mode))
-  throw new Error('Select an agent and --list or --live.')
+if (!['--list', '--live', '--controls', '--interrupt', '--browser'].includes(mode))
+  throw new Error('Select an agent and --list, --live, --browser, --controls or --interrupt.')
 await runWebFixture(undefined, async ({ host, origin, root }) => {
+  if (mode === '--browser') {
+    const { chromium } = await import('@playwright/test')
+    const browser = await chromium.launch({
+      channel: process.env.TESKRA_WEB_BROWSER || undefined,
+      args: ['--disable-gpu'],
+    })
+    try {
+      const page = await browser.newPage()
+      await page.goto(origin)
+      await page.getByLabel('配对码', { exact: true }).fill(host.pair('control'))
+      await page.locator('[data-action="pair"]').click()
+      await page.locator('[data-action="detect"]').click()
+      await page.locator('.selectors select').first().selectOption({ value: agentType })
+      const token = randomUUID().slice(0, 8)
+      await page
+        .getByLabel('消息', { exact: true })
+        .fill('Do not use tools. Reply only with ' + token)
+      await page.locator('[data-action="create"]').click()
+      await page
+        .locator('[data-kind="completed"], [data-kind="failed"], [data-kind="uncertain"]')
+        .first()
+        .waitFor({ timeout: 90000 })
+      const matched = (await page.locator('.incoming p').allTextContents()).join('').includes(token)
+      if (!matched || !(await page.locator('[data-kind="completed"]').count()))
+        throw new Error('Browser reply not confirmed.')
+      console.log('Browser pairing, detection, send and reply passed')
+    } finally {
+      await browser.close()
+    }
+    return
+  }
   let cookie = ''
   async function post(method, input) {
     const res = await globalThis.fetch(origin + '/api/' + method, {
@@ -28,7 +59,12 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
     'Available agents',
     snapshot.agents.map((a) => a.agentType),
   )
-  if (mode === '--list') return
+  if (mode === '--list') {
+    await post('detectAgents', {})
+    const checked = await post('state', {})
+    console.table(checked.agentChecks)
+    return
+  }
   if (!snapshot.agents.some((a) => a.agentType === agentType)) throw new Error('Agent unavailable')
   const workspaceId = snapshot.workspaces[0].id
   if (mode === '--controls' || mode === '--interrupt') {
@@ -128,10 +164,17 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
   }
   // Deliberately change only this disposable test process's CLI home.
   // A new intent must be rejected before it is queued or sent to the CLI.
-  const old = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  const old = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    CODEX_HOME: process.env.CODEX_HOME,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+  }
   try {
     process.env.HOME = root
     process.env.USERPROFILE = root
+    process.env.CODEX_HOME = root
+    process.env.CLAUDE_CONFIG_DIR = root
     let blocked = false
     try {
       await post('command', {

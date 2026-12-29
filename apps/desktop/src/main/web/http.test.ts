@@ -134,6 +134,8 @@ describe('Web host boundary', () => {
     expect(identity).toEqual({ id: expect.any(String), role: 'read' })
     expect((await send('/api/pair', { code })).status).toBe(401)
     expect((await send('/api/state', { secret: true }, { cookie })).status).toBe(400)
+    expect((await send('/api/detectAgents', {}, { cookie })).status).toBe(403)
+    expect((await send('/api/detectAgents', { path: 'command' }, { cookie })).status).toBe(400)
     expect((await send('/api/state', {}, { cookie: cookie + '; ' + cookie })).status).toBe(401)
     const scope = { sessionId: 'id', clientId: 'tab' }
     expect((await send('/api/terminal', { ...scope, action: 'read' }, { cookie })).status).toBe(200)

@@ -11,6 +11,7 @@ import {
 import { composeTeskraRuntime, type RuntimeServices } from '../runtime/compose'
 import { hostWorkspaceRef } from '../workspace/runtime'
 import { createTeskraPaths } from '../paths'
+import { isRuntimeCompatible } from '../agents/accounts/account-profile-runtime-resolver'
 import { createNativeController, publicSession } from '../native/controller'
 import { discoverAgents, type AgentTarget } from '../native/resources'
 import type { openNativeProvider } from '../native/providers'
@@ -114,15 +115,22 @@ export async function startWebHost(options: HostOptions) {
       }
       if (!roots.some((w) => w.id === workspace.id)) roots.push(workspace)
     }
-    const agents = options.testProvider
-      ? [options.testProvider.agent]
-      : await discoverAgents(services, roots[0]!)
+    async function scan(refresh = false): ReturnType<typeof discoverAgents> {
+      if (!options.testProvider) return discoverAgents(services, roots[0]!, refresh)
+      const { agent } = options.testProvider
+      return {
+        targets: [agent],
+        checks: [{ agentType: agent.agentType, name: agent.name, status: 'ready', headless: true }],
+      }
+    }
+    let catalog = await scan()
+    let scanning: ReturnType<typeof scan> | undefined
     const wake = () => http?.wake()
     const sessions = (controller = createNativeController(
       services,
       runtime,
       roots,
-      agents,
+      () => catalog.targets,
       wake,
       options.testProvider?.open,
     ))
@@ -136,15 +144,18 @@ export async function startWebHost(options: HostOptions) {
         role,
         credentialAvailable: services.credentialAvailable,
         workspaces: roots.map(({ id, name }) => ({ id, name })),
-        agents: agents.map(({ agentType, name, canSteer }) => ({ agentType, name, canSteer })),
+        agents: catalog.targets.map(({ agentType, name, canSteer }) => ({
+          agentType,
+          name,
+          canSteer,
+        })),
+        agentChecks: catalog.checks,
         profiles: accounts
           .filter(
             (p) =>
               p.enabled &&
-              agents.some((a) => a.agentType === p.agentId) &&
-              roots.some(
-                (w) => w.runtime.kind === p.runtime.kind && w.runtime.distro === p.runtime.distro,
-              ),
+              catalog.targets.some((a) => a.agentType === p.agentId) &&
+              roots.some((w) => isRuntimeCompatible(p, w.runtime)),
           )
           .map((p) => ({ id: p.id, name: p.name, agentType: p.agentId })),
         sessions: sessions.list().map(publicSession),
@@ -167,6 +178,19 @@ export async function startWebHost(options: HostOptions) {
       switch (method) {
         case 'state':
           return snapshot(device.role)
+        case 'detectAgents': {
+          authorize()
+          // One probe per registered tool, even if several devices refresh together.
+          scanning ??= scan(true).finally(() => {
+            scanning = undefined
+          })
+          const next = await scanning
+          authorize()
+          catalog = next
+          sessions.schedule()
+          wake()
+          return
+        }
         case 'read': {
           const r = webRequests.read.parse(body)
           return sessions.read(r.sessionId, r.after)
@@ -275,7 +299,9 @@ export async function startWebHost(options: HostOptions) {
       devices: http.devices,
       pair: http.pair,
       revoke: http.revoke,
-      agents: agents.map((a) => a.name),
+      get agents() {
+        return catalog.targets.map((a) => a.name)
+      },
     }
   } catch (error) {
     await close()

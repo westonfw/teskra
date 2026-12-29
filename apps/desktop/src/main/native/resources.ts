@@ -1,14 +1,13 @@
 import { createHash } from 'node:crypto'
 import { realpath, lstat, readFile, readlink } from 'node:fs/promises'
 import { hostname, homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import { z } from 'zod'
-import type { NativeSession, Workspace, Worktree } from '@teskra/contracts'
+import type { NativeSession, WebAgentCheck, Workspace, Worktree } from '@teskra/contracts'
 import type { RuntimeServices } from '../runtime/compose'
-import { requireWeb, unwrap } from '../web/common'
+import { requireWeb, unwrap, WebFault } from '../web/common'
 import { hasRunCapacity } from '../agents/agent-manager'
-import { CODEX_AGENT } from '../agents/definitions/codex'
-import { CLAUDE_AGENT } from '../agents/definitions/claude'
+import { checkCliVersion } from './providers/compatibility'
 import type { NativeProviderInput } from './providers'
 import type { createSessionStore } from './session-store'
 
@@ -21,43 +20,97 @@ export type AgentTarget = {
   canSteer: boolean
 }
 
-export async function discoverAgents(services: RuntimeServices, workspace: Workspace) {
+export async function discoverAgents(
+  services: {
+    registry: Pick<RuntimeServices['registry'], 'list'>
+    agentDetector: Pick<RuntimeServices['agentDetector'], 'detect'>
+  },
+  workspace: Pick<Workspace, 'runtime'>,
+  refresh = false,
+) {
   const targets: AgentTarget[] = []
-  for (const [id, protocol, version] of [
-    [CODEX_AGENT.id, 'codex', /^codex-cli 0\.180\.0$/],
-    [CLAUDE_AGENT.id, 'claude', /^2\.1\.358 \(Claude Code\)$/],
-  ] as const) {
-    const def = services.registry.get(id)
-    if (!def) continue
-    const result = await services.agentDetector.detect({ agentId: id, runtime: workspace.runtime })
-    if (!result.ok || !result.data.installed || !version.test(result.data.version ?? '')) continue
+  const checks: WebAgentCheck[] = []
+  const definitions = services.registry.list()
+  const results = await Promise.all(
+    definitions.map(({ id }) =>
+      services.agentDetector.detect({ agentId: id, runtime: workspace.runtime, refresh }),
+    ),
+  )
+  for (const [index, def] of definitions.entries()) {
+    const result = results[index]!
+    const check: WebAgentCheck = {
+      agentType: def.id,
+      name: def.name,
+      status: 'check-failed',
+      headless: false,
+    }
+    checks.push(check)
+    if (!result.ok) continue
+    if (!result.data.installed) {
+      if (!result.data.executable) check.status = 'not-found'
+      continue
+    }
+    check.headless = def.capabilities.headless
+    const protocol = def.capabilities.nativeProtocol
+    if (!protocol) {
+      check.status = 'no-adapter'
+      continue
+    }
+    const version = checkCliVersion(protocol, result.data.version)
+    if (version.version) check.version = version.version
+    if (!version.compatible) {
+      check.minimum = version.minimum
+      check.status = 'unsupported'
+      continue
+    }
+    check.status = 'ready'
     targets.push({
       protocol,
-      agentType: id,
+      agentType: def.id,
       name: def.name,
       command: result.data.executable ?? def.executable.command,
       args: def.executable.defaultArgs ?? [],
       canSteer: protocol === 'codex',
     })
   }
-  return targets
+  return { targets, checks }
+}
+
+function accountError(code: string) {
+  switch (code) {
+    case 'ACCOUNT_PROFILE_NOT_READY':
+      return '账号需要重新登录，请在桌面端的账号设置中登录，或选择其他账号。'
+    case 'ACCOUNT_PROFILE_DISABLED':
+      return '账号已停用，请选择其他账号或在桌面端更改默认账号。'
+    case 'ACCOUNT_PROFILE_INCOMPATIBLE':
+    case 'ACCOUNT_PROFILE_MISMATCH':
+      return '账号与当前工具或工作区环境不匹配，请切换账号。'
+    case 'ACCOUNT_PROFILE_NOT_FOUND':
+      return '找不到所选账号，请检查桌面端的默认账号设置。'
+    default:
+      return '无法读取执行账号，请检查主机上的账号配置。'
+  }
 }
 
 export async function bindAccount(
-  services: RuntimeServices,
-  workspace: Workspace,
+  services: {
+    runtimeFor: RuntimeServices['runtimeFor']
+    accountProfileManager: Pick<RuntimeServices['accountProfileManager'], 'resolve'>
+    profileAdapters: Pick<RuntimeServices['profileAdapters'], 'get'>
+  },
+  workspace: Pick<Workspace, 'id' | 'path' | 'runtime'>,
   target: AgentTarget,
   accountProfileId?: string,
 ) {
   const runtime = unwrap(services.runtimeFor(workspace.runtime))
   requireWeb(runtime.hostNative)
-  const profile = unwrap(
-    await services.accountProfileManager.resolve(
-      target.agentType,
-      workspace.runtime,
-      accountProfileId,
-    ),
+  const selected = await services.accountProfileManager.resolve(
+    target.agentType,
+    workspace.runtime,
+    accountProfileId,
   )
+  if (!selected.ok) throw new WebFault(accountError(selected.error.code))
+  const profile = selected.data
   const env: Record<string, string> = {}
   if (profile) {
     const adapter = services.profileAdapters.get(target.agentType)
@@ -68,7 +121,12 @@ export async function bindAccount(
     Object.assign(env, unwrap(adapter.buildRuntimeProjection(profile, runtime)).env)
   }
   const homeKey = target.protocol === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'
-  const home = env[homeKey] ?? join(homedir(), target.protocol === 'codex' ? '.codex' : '.claude')
+  // Only inherit the matching CLI's home when no account profile was selected.
+  // Never forward arbitrary host variables or silently switch an explicit account.
+  const home = profile
+    ? env[homeKey]
+    : process.env[homeKey] || join(homedir(), target.protocol === 'codex' ? '.codex' : '.claude')
+  requireWeb(home && isAbsolute(home), '请在主机上为 CLI 配置绝对路径的账号目录。')
   env[homeKey] = home
   const canonical = await realpath(home).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return resolve(home)

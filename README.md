@@ -8,7 +8,7 @@ Teskra 是一个 **Windows-first、Task-first、Agent-first** 的多 Agent 编�
 
 ## 启动 Web 工作台
 
-在执行主机上用 Node 22 安装依赖，准备一个已提交的 Git 仓库，并登录打算使用的 CLI。桌面应用和 Web 宿主使用同一数据目录时需先关闭桌面应用。
+在执行主机上用 Node 22 安装依赖（nvm 用户首次运行 `nvm install 22`，以后进入项目运行 `nvm use`）。准备一个有提交且位于命名分支的 Git 仓库，在同一终端确认打算使用的 CLI 能运行且已登录。桌面应用和 Web 宿主使用同一数据目录时需先关闭桌面应用。
 
 ```bash
 npm ci
@@ -18,7 +18,7 @@ npm run web -- --workspace /path/to/trusted-repo --trust
 
 打开 [本机工作台](http://127.0.0.1:7331)，输入主机终端给出的单次配对码。选择 Agent 后发送第一条消息，系统会为会话创建独立 Git 工作树。**仅对可信仓库使用 `--trust`**。已有受信任的工作区可省略该参数。控制设备能输入终端命令，请妥善保管配对码。
 
-原生协议当前验证了 Codex CLI 0.180.0 和 Claude Code 2.1.358。其他版本会禁用相应原生入口。详见 [主机配置、远程配对及验证记录](docs/web-host.md)。
+在「新建隔离会话 → AI 工具检测」查看主机识别结果，安装或升级 CLI 后点「重新检测」。原生对话支持 Codex 和 Claude Code，已实测 Codex CLI 0.180.0 和 Claude Code 2.1.358。同一主版本的更新稳定版会先做协议握手。Kimi Code 可执行收件箱任务。详见 [工具检测、账号环境及验证记录](docs/web-host.md#ai-工具检测)。
 
 ## V3 调研与原型
 

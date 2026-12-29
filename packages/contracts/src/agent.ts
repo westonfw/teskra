@@ -167,6 +167,9 @@ export const agentDefinitionSchema = z
     capabilities: z.strictObject({
       interactive: z.boolean(),
       headless: z.boolean(),
+      // Only a registered pipe adapter can own native turns. This is a
+      // protocol identifier, independent of the agent id or executable name.
+      nativeProtocol: z.enum(['codex', 'claude']).optional(),
       resume: z.boolean(),
       readOnlyMode: z.boolean(),
       modelSelection: z.boolean(),

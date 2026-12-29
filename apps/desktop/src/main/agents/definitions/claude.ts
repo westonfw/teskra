@@ -7,6 +7,7 @@ export const CLAUDE_AGENT: AgentDefinition = {
   capabilities: {
     interactive: true,
     headless: true,
+    nativeProtocol: 'claude',
     resume: true,
     readOnlyMode: true,
     modelSelection: true,
