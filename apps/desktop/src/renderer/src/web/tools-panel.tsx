@@ -98,7 +98,8 @@ function ToolDetails({
             <AccountAndModel picker={p} disabled={disabled} />
           </div>
           <Connection picker={p} disabled={disabled} />
-          <p>检查连接不会发送消息。真实对话测试会创建会话并使用模型额度。</p>
+          <p>使用自定义模型时，选择「跟随 CLI 配置」即可沿用工具设置，无需额外登录官方账号。</p>
+          <p>检查连接只验证 CLI 握手。真实对话测试会创建会话并向模型发送消息，可能消耗额度。</p>
         </>
       )}
       <div className="tool-actions">

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi, afterEach } from 'vitest'
@@ -145,6 +145,79 @@ function setup(protocol: NativeProviderInput['protocol']) {
     onPid: vi.fn(),
   } satisfies NativeProviderInput
 }
+
+describe('Claude user model configuration', () => {
+  it.each(['model', 'ANTHROPIC_MODEL'])(
+    'uses %s for probes and turns without loading user permissions or arbitrary environment',
+    async (source) => {
+      const input = setup('claude')
+      const home = join(input.cwd, 'profile')
+      mkdirSync(home)
+      mkdirSync(join(input.cwd, '.claude'))
+      writeFileSync(
+        join(input.cwd, '.claude', 'settings.json'),
+        JSON.stringify({
+          env: { ANTHROPIC_BASE_URL: 'https://workspace.invalid' },
+        }),
+      )
+      const api = {
+        ANTHROPIC_BASE_URL: 'https://example.invalid',
+        ANTHROPIC_AUTH_TOKEN: 'private-fixture-value',
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'fixture-sonnet',
+      }
+      writeFileSync(
+        join(home, 'settings.json'),
+        JSON.stringify({
+          model: source === 'model' ? 'fixture-model' : 'fallback',
+          env: {
+            ...api,
+            ...(source === 'ANTHROPIC_MODEL' && { ANTHROPIC_MODEL: 'fixture-model' }),
+            CLAUDE_CONFIG_DIR: '/wrong-home',
+            NODE_OPTIONS: '--invalid-flag',
+            UNRELATED_VALUE: 'forbidden',
+          },
+          permissions: { defaultMode: 'bypassPermissions' },
+          hooks: { SessionStart: ['forbidden'] },
+        }),
+      )
+      const spy = vi.spyOn(input.processes, 'startPipe')
+      const env = { ...input.env, CLAUDE_CONFIG_DIR: home, FIXTURE_OUT: '1' }
+      const info = await probeNativeProvider({ ...input, env })
+      expect(info.login).toBe('unauthenticated')
+      expect(JSON.stringify(info)).not.toContain(api.ANTHROPIC_AUTH_TOKEN)
+      const provider = await openNativeProvider({ ...input, env })
+      expect(await provider.run('next', vi.fn())).toBe('completed')
+      await provider.close()
+      expect(spy).toHaveBeenCalledTimes(2)
+      for (const [request] of spy.mock.calls) {
+        expect(request.env).toMatchObject({
+          ...api,
+          ANTHROPIC_MODEL: 'fixture-model',
+          CLAUDE_CONFIG_DIR: home,
+        })
+        expect(request.env).not.toHaveProperty('NODE_OPTIONS')
+        expect(request.env).not.toHaveProperty('UNRELATED_VALUE')
+        expect(JSON.stringify(request.args)).not.toContain(api.ANTHROPIC_AUTH_TOKEN)
+      }
+      await probeNativeProvider(input)
+      expect(spy.mock.calls[2]![0].env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN')
+      expect(spy.mock.calls[2]![0].env).not.toHaveProperty('ANTHROPIC_BASE_URL')
+    },
+  )
+
+  it('fails closed without exposing malformed profile content or starting a fallback CLI', async () => {
+    const input = setup('claude')
+    writeFileSync(join(input.cwd, 'settings.json'), '{"env": hidden-fixture-value}')
+    const spy = vi.spyOn(input.processes, 'startPipe')
+    expect(await probeNativeProvider(input)).toEqual({
+      connected: false,
+      login: 'unknown',
+      models: [],
+    })
+    await expect(openNativeProvider(input)).rejects.toThrow(/^Invalid Claude user settings$/)
+    expect(spy).not.toHaveBeenCalled()
+  })
+})
 
 describe('native CLI discovery', () => {
   it('leaves missing or externally managed credentials unknown', () => {

@@ -193,7 +193,7 @@ async function main() {
   console.log('Teskra Web', values.origin)
   console.log('原生会话', app.agents.join(', ') || '未发现可用工具，请在网页查看检测结果。')
   console.log(
-    'Web 凭据库不可用，AI 工具使用主机上的 CLI 登录状态。控制设备可以访问终端，仅向可信设备提供配对码。',
+    'Web 凭据库不可用，AI 工具使用主机上的 CLI 配置。控制设备可以访问终端，仅向可信设备提供配对码。',
   )
   console.log('可用命令 pair read | pair control | devices | revoke <id> | quit')
   console.log('AI 工具命令 tools | ' + pathUsage)

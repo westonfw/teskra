@@ -66,10 +66,26 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
     await visible(first.getByText(/没找到命令/))
     await message(first).fill('审批后检查文档')
     await expect(action(first, 'create')).toBeDisabled()
+    // No account and no catalog: the CLI can still supply a custom model.
+    let mode = 'no-list'
+    await first.route('**/api/inspectAgent', async (route) => {
+      if (mode === 'account') return route.continue()
+      const response = await route.fetch()
+      const json = await response.json()
+      json.data.login = 'unauthenticated'
+      json.data.connected = mode !== 'offline'
+      if (mode !== 'custom') json.data.models = []
+      await route.fulfill({ response, json })
+    })
     await action(first, 'detect').click()
     await visible(first.getByText(/已检测到，可新建对话/))
+    await visible(first.getByText('CLI 已连接 · 使用主机配置', { exact: true }))
+    await expect(first.getByLabel('模型', { exact: true })).toHaveValue('')
     await expect(action(first, 'create')).toBeEnabled()
     await expect(message(first)).toHaveValue('审批后检查文档')
+    mode = 'account'
+    await action(first, 'inspect').click()
+    await visible(first.getByText(/已登录.*1 个模型/))
     await first.locator('.selectors select').first().selectOption({ label: 'Test Agent' })
     await first.getByLabel('模型', { exact: true }).selectOption('test-model')
     await action(first, 'manageTools').click()
@@ -93,24 +109,26 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
     await expect(message(first)).toHaveValue('审批后检查文档')
     await clip(first)
     await first.setViewportSize({ width: 1360, height: 850 })
-    // A CLI login completed while settings is open must unblock the composer
-    // without a second manual refresh or losing the selected model.
+    // Missing account login does not mean a custom endpoint is unavailable.
+    // Explicitly selected models still need a match in the CLI catalog.
     await expect(action(first, 'create')).toBeEnabled()
-    let signedIn = false
-    await first.route('**/api/inspectAgent', async (route) => {
-      if (signedIn) return route.continue()
-      const response = await route.fetch()
-      const json = await response.json()
-      json.data.login = 'unauthenticated'
-      json.data.models = []
-      await route.fulfill({ response, json })
-    })
+    mode = 'custom'
     await action(first, 'inspect').click()
-    await visible(first.getByText(/未登录，请在执行主机登录/))
+    await visible(first.getByText(/使用主机配置.*1 个模型/))
+    await expect(action(first, 'create')).toBeEnabled()
+    mode = 'no-list'
+    await action(first, 'inspect').click()
+    await visible(first.getByText('CLI 已连接 · 使用主机配置', { exact: true }))
     await expect(action(first, 'create')).toBeDisabled()
     await action(first, 'manageTools').click()
-    await visible(dialog.getByText(/未登录，请在执行主机登录/))
-    signedIn = true
+    await visible(dialog.getByText('CLI 已连接 · 使用主机配置', { exact: true }))
+    await dialog.getByLabel('模型', { exact: true }).selectOption('')
+    await expect(action(first, 'testAgent')).toBeEnabled()
+    mode = 'offline'
+    await dialog.locator('[data-action="inspect"]').click()
+    await visible(dialog.getByText(/连接失败/))
+    await expect(action(first, 'testAgent')).toBeDisabled()
+    mode = 'account'
     await dialog.locator('[data-action="inspect"]').click()
     await visible(dialog.getByText(/已登录.*1 个模型/))
     await first.keyboard.press('Escape')

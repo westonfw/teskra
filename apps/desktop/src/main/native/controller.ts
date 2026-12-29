@@ -186,7 +186,7 @@ export function createNativeController(
     services.nativeSlots.set(id, s)
     wake()
     let status: 'completed' | 'interrupted' | 'failed' | 'uncertain' = 'failed'
-    let failureLabel = '无法启动工具，请在执行主机检查 CLI、登录状态和账号目录。'
+    let failureLabel = '无法启动工具，请在执行主机检查 CLI、模型配置和账号目录。'
     let connected = true
     let pid: number | undefined
     function append(kind: string, text: string) {
@@ -294,7 +294,7 @@ export function createNativeController(
         const info = await inspect(agent, account)
         authorize()
         requireWeb(
-          info.login !== 'unauthenticated' && info.models.some((m) => m.id === input.model),
+          info.models.some((m) => m.id === input.model),
           '当前账号无法使用所选模型，请重新检测后再选择。',
         )
       }

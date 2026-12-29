@@ -15,6 +15,7 @@ import {
   ProviderTurnError,
 } from './common'
 import { ProviderHandshakeError, supportsHandshake } from './compatibility'
+import { claudeModelEnv } from './claude-settings'
 import { claudeLogin, visibleModels } from './diagnostics'
 import type { NativeProvider, NativeProviderInput } from './index'
 
@@ -83,6 +84,7 @@ export async function openClaude(
     return stopping
   }
   try {
+    const modelEnv = await claudeModelEnv(input.env['CLAUDE_CONFIG_DIR'])
     const q = (sdk = query({
       prompt: prompt as AsyncIterable<SDKUserMessage>,
       options: {
@@ -119,7 +121,7 @@ export async function openClaude(
             !options.args.includes('--input-format')
           )
             throw new ProviderHandshakeError('Unsupported Claude invocation')
-          const env = { ...input.env }
+          const env = { ...input.env, ...modelEnv }
           for (const key of ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_VERSION']) {
             const value = options.env[key]
             if (value) env[key] = value

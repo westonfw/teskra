@@ -240,7 +240,7 @@ function Navigation({
         </div>
         <span>
           {host.role === 'control' ? '可操作' : '只读设备'} ·{' '}
-          {host.credentialAvailable ? '凭据可用' : '使用主机 CLI 登录 · 桌面密钥库未启用'}
+          {host.credentialAvailable ? '凭据可用' : '使用主机 CLI 配置 · 桌面密钥库未启用'}
         </span>
         <button
           data-action="logout"
@@ -287,7 +287,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
     host.agentChecks.find((a) => a.agentType === session?.agentType)?.name ?? session?.agentType
   const sessionAccount = session?.accountProfileId
     ? (host.profiles.find((p) => p.id === session.accountProfileId)?.name ?? '原账号不可用')
-    : '主机 CLI 账号'
+    : '主机 CLI 配置'
   const mailbox = tab === 'mailbox' && (
     <Suspense
       fallback={
@@ -372,7 +372,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
             <h1 title={title}>{title}</h1>
             {session && (
               <small data-testid="binding">
-                {sessionTool} · {sessionAccount} · {session.model ?? '工具默认模型'}
+                {sessionTool} · {sessionAccount} · {session.model ?? '跟随 CLI 配置'}
               </small>
             )}
           </div>

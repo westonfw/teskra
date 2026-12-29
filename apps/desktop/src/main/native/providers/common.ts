@@ -16,7 +16,7 @@ export class ProviderModelError extends Error {
 }
 
 const turnFailureMessages = {
-  authentication: '本轮失败，AI 工具认证未通过。请在执行主机检查登录状态和账号配置。',
+  authentication: '本轮失败，AI 工具认证未通过。请检查自定义接口的凭据或官方账号登录状态。',
   limit: '本轮失败，已达到用量、预算或请求频率限制。请检查额度或稍后重试。',
   other: 'AI 工具已确认本轮失败。请检查执行记录和工作树中的改动。',
 }

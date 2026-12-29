@@ -125,7 +125,8 @@ it('binds Web model discovery and execution to the selected CLI home', async () 
     const probe = vi.fn<NonNullable<TestProvider['probe']>>(async ({ env }) => {
       const cliHome = env['CODEX_HOME']
       if (cliHome === homes.personal) return { login: 'authenticated', models: personal }
-      if (cliHome === homes.work) return { login: 'authenticated', models: work }
+      // A provider without an official login can still advertise valid models.
+      if (cliHome === homes.work) return { login: 'unauthenticated', models: work }
       throw new Error('Unexpected CLI home')
     })
     const open = vi.fn<TestProvider['open']>(async (input) => ({
@@ -173,7 +174,11 @@ it('binds Web model discovery and execution to the selected CLI home', async () 
     const selection = { workspaceId: snapshot.workspaces[0]!.id, agentType }
     const selected = { ...selection, accountProfileId: 'work' }
     expect((await post('inspectAgent', selection)).models).toEqual(personal)
-    expect((await post('inspectAgent', selected)).models).toEqual(work)
+    expect(await post('inspectAgent', selected)).toEqual({
+      connected: true,
+      login: 'unauthenticated',
+      models: work,
+    })
     expect((await post('inspectAgent', selection)).models).toEqual(personal)
     expect(probe).toHaveBeenCalledTimes(2)
 

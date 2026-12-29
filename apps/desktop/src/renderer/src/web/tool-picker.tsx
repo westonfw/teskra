@@ -77,13 +77,13 @@ export function useToolPicker(
       : pending
         ? '正在检查连接…'
         : current?.error ||
-          (info?.connected === false
-            ? '连接失败，请检查主机上的 CLI'
-            : info?.login === 'authenticated'
-              ? '已登录'
-              : info?.login === 'unauthenticated'
-                ? '未登录，请在执行主机登录'
-                : '登录状态未知')
+          (!info
+            ? '等待检查连接'
+            : info.connected === false
+              ? '连接失败，请检查主机上的 CLI'
+              : info.login === 'authenticated'
+                ? 'CLI 已连接 · 已登录'
+                : 'CLI 已连接 · 使用主机配置')
   return {
     pending,
     available,
@@ -94,13 +94,8 @@ export function useToolPicker(
     status,
     hasModel,
     defaultProfile,
-    usable:
-      canProbe &&
-      hasModel &&
-      !pending &&
-      !current?.error &&
-      info?.connected !== false &&
-      info?.login !== 'unauthenticated',
+    // Custom endpoints can work without an account login or a model catalog.
+    usable: canProbe && hasModel && !!info && info.connected !== false,
     request: {
       workspaceId,
       agentType: agent,
@@ -126,7 +121,7 @@ export function AccountAndModel({ picker: p, disabled }: Props) {
           onChange={(e) => p.changeAccount(e.target.value)}
         >
           <option value="">
-            {p.defaultProfile ? '默认 · ' + p.defaultProfile.name : '主机 CLI 账号'}
+            {p.defaultProfile ? '默认 · ' + p.defaultProfile.name : '主机 CLI 配置'}
           </option>
           {p.account && !p.profiles.some((q) => q.id === p.account) && (
             <option value={p.account} disabled>
@@ -149,7 +144,7 @@ export function AccountAndModel({ picker: p, disabled }: Props) {
           disabled={disabled || !p.available || p.pending || (!p.info?.models.length && !p.model)}
           onChange={(e) => p.setModel(e.target.value)}
         >
-          <option value="">{p.pending ? '正在读取…' : '工具默认模型'}</option>
+          <option value="">{p.pending ? '正在读取…' : '跟随 CLI 配置（含自定义模型）'}</option>
           {!p.hasModel && (
             <option disabled value={p.model}>
               模型不可用，请重选
@@ -167,16 +162,13 @@ export function AccountAndModel({ picker: p, disabled }: Props) {
 }
 
 export function Connection({ picker: p, disabled }: Props) {
-  const ready = p.info?.login === 'authenticated'
+  const ready = p.info?.connected
   return (
     <div className="tool-connection">
       <span role="status" className={ready ? 'ready' : ''}>
         <i />
         {p.status}
-        {p.info?.connected &&
-          (p.info.models.length
-            ? ' · ' + String(p.info.models.length) + ' 个模型'
-            : ' · 未返回模型列表')}
+        {ready && !!p.info?.models.length && ' · ' + String(p.info.models.length) + ' 个模型'}
       </span>
       <button disabled={disabled || p.pending} data-action="inspect" onClick={p.retry}>
         <ReloadOutlined spin={p.pending} />
