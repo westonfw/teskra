@@ -47,6 +47,19 @@ function remember(id: string) {
 }
 
 let source: EventSource | undefined
+const jobSubscribers = new Set<() => void>()
+
+export function subscribeJobUpdates(callback: () => void): () => void {
+  jobSubscribers.add(callback)
+  return () => {
+    jobSubscribers.delete(callback)
+  }
+}
+
+function notifyJobs() {
+  for (const callback of jobSubscribers) callback()
+}
+
 function clear(issue: string | null) {
   dirty = false
   source?.close()
@@ -81,7 +94,11 @@ function install(host: WebSnapshot) {
     source = new EventSource('/api/events')
     // SSE is just an invalidation hint. Polling also repairs dropped notifications.
     source.onmessage = refresh
-    source.onopen = refresh
+    source.addEventListener('jobs', notifyJobs)
+    source.onopen = () => {
+      refresh()
+      notifyJobs()
+    }
     source.onerror = refresh
   }
 }

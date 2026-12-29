@@ -33,6 +33,151 @@ async function authorize(page, url, code) {
   )
 }
 
+// Keep the task version fixed while the worker is active, then finish the job.
+async function checkJobActivity(page, { workspaceId, workers, reviewers }) {
+  const createdAt = new Date(Date.now() - 120_000).toISOString()
+  const lastOutputAt = new Date(Date.now() - 90_000).toISOString()
+  const goal = '核对导出功能'
+  const criteria = ['导出文件包含所有记录']
+  const job = {
+    id: 'activity-test',
+    workspaceId,
+    mode: 'task',
+    version: 1,
+    status: 'running',
+    createdAt,
+    updatedAt: createdAt,
+    goal,
+    criteria,
+    workers,
+    reviewers,
+    maxRounds: 2,
+    testStrategy: 'auto',
+    parts: [
+      {
+        title: goal,
+        instruction: goal,
+        worker: workers[0],
+        criteria,
+        status: 'running',
+        steps: [{ nodeId: 'implement', iteration: 0, status: 'running', startedAt: createdAt }],
+      },
+    ],
+  }
+  const run = {
+    agentType: workers[0],
+    phase: 'implement',
+    index: 0,
+    status: 'running',
+    createdAt,
+    startedAt: createdAt,
+    lastOutputAt,
+    entries: [{ at: lastOutputAt, kind: 'progress', text: '正在检查导出逻辑' }],
+  }
+  const teamPart = { ...job.parts[0] }
+  const runs = [run]
+  await page.route('**/api/jobList', (route) => route.fulfill({ json: { ok: true, data: [job] } }))
+  let offline = false
+  await page.route('**/api/jobActivity', (route) => {
+    assert.deepEqual(route.request().postDataJSON(), { workspaceId, id: job.id })
+    if (offline) return route.abort('failed')
+    const data = { job, observedAt: new Date().toISOString(), runs }
+    return route.fulfill({ json: { ok: true, data } })
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await action(page, 'modeTask').click()
+  const activity = action(page, 'jobActivity')
+  await visible(activity)
+  await expect(activity).toContainText('正在检查导出逻辑', { timeout })
+  await expect(activity).toContainText('已用时')
+  await expect(activity).toContainText('最近活动')
+  await expect(activity).toContainText('暂无新输出')
+  offline = true
+  await expect(activity).toContainText('进度同步失败', { timeout })
+  await expect(activity).toContainText('上次同步状态')
+  await expect(activity).not.toContainText('主机仍显示运行中')
+  await expect(activity.getByRole('status')).toHaveText('正在检查导出逻辑')
+  offline = false
+  run.status = 'waiting_for_permission'
+  await page.evaluate(() => globalThis.dispatchEvent(new globalThis.Event('online')))
+  await expect(activity).toContainText('等待授权', { timeout })
+  await expect(activity).not.toContainText('进度同步失败')
+  run.status = 'running'
+  run.lastOutputAt = new Date().toISOString()
+  const update = '正在测试导出文件 ' + 'customer_order_'.repeat(6) + 'export.csv'
+  run.entries.push({ at: run.lastOutputAt, kind: 'progress', text: update })
+  await expect(activity).toContainText(update, { timeout })
+  await expect(activity).not.toContainText(/等待授权|暂无新输出/)
+  await activity.locator('summary').click()
+  await expect(activity.getByRole('list').getByRole('listitem').first()).toContainText(update)
+  await clip(page)
+  if (process.env.TESKRA_JOB_SCREENSHOT)
+    await page.screenshot({ path: process.env.TESKRA_JOB_SCREENSHOT })
+  assert.ok(await activity.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  job.status = 'failed'
+  job.version++
+  job.parts[0].status = 'failed'
+  job.parts[0].message = '评审已同意，但部分验收标准没有明确评分，请核对验收结果。'
+  job.parts[0].tests = [
+    {
+      round: 1,
+      commands: [{ command: 'npm test', exitCode: 0, detail: '通过' }],
+      uncovered: ['订单下载未实测'],
+      summary: '还需要检查导出结果',
+      outcome: 'unverified',
+    },
+  ]
+  run.status = 'completed'
+  run.finishedAt = new Date().toISOString()
+  await expect(activity).toContainText('部分验收标准没有明确评分', { timeout })
+  await expect(activity).toContainText('1 条测试命令，1 项未覆盖')
+  await expect(activity).not.toContainText('已用时')
+
+  await action(page, 'jobNew').click()
+  await action(page, 'jobGoal').fill('保留未提交的草稿')
+  await Promise.all([
+    page.waitForResponse('**/api/jobList'),
+    page.getByLabel('刷新任务', { exact: true }).click(),
+  ])
+  await expect(action(page, 'jobGoal')).toHaveValue('保留未提交的草稿')
+  await expect(activity).toHaveCount(0)
+  job.id = 'activity-team'
+  job.mode = 'team'
+  job.status = 'running'
+  job.leader = workers[0]
+  job.parts = [teamPart, { ...teamPart, title: '检查下载入口' }]
+  runs.splice(
+    0,
+    1,
+    {
+      ...run,
+      status: 'running',
+      finishedAt: undefined,
+      entries: [{ at: run.lastOutputAt, kind: 'tool', text: '检查 Git 仓库' }],
+    },
+    {
+      index: 1,
+      phase: 'implement',
+      agentType: workers[0],
+      status: 'queued',
+      createdAt,
+      queuedReason: 'capacity',
+      entries: [],
+    },
+  )
+  await action(page, 'modeTeam').click()
+  await expect(activity.locator('.job-now')).toHaveCount(2)
+  await expect(activity.locator('.job-now').first()).toContainText('检查 Git 仓库')
+  await expect(activity.locator('.job-now').last()).toContainText('检查下载入口')
+  await expect(activity.locator('.job-now').last()).toContainText('等待可用的执行名额')
+  await expect(activity).not.toContainText('正在检查导出逻辑')
+  await clip(page)
+  await action(page, 'modeChat').click()
+  await page.unroute('**/api/jobActivity')
+  await page.unroute('**/api/jobList')
+  await page.setViewportSize({ width: 1360, height: 850 })
+}
+
 export async function testWeb({ url, code, pair, revoke, restart, detachCheckout }) {
   const failures = []
   const browser = await chromium.launch({
@@ -310,11 +455,12 @@ export async function testWeb({ url, code, pair, revoke, restart, detachCheckout
     await action(restored, 'jobCancel').click()
     await visible(restored.locator('.jobs [data-status="cancelled"]').first())
     await action(restored, 'modeChat').click()
+    await checkJobActivity(restored, task)
     await action(restored, 'logout').click()
     await visible(restored.getByLabel('配对码', { exact: true }))
     assert.deepEqual(failures, [])
     console.log(
-      'Web browser tests passed for pairing, approvals, queue, replay, review, terminal, revocation and restart.',
+      'Web browser tests passed for pairing, approvals, queue, replay, review, terminal, revocation, restart and job activity.',
     )
   } finally {
     await browser.close()

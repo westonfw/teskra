@@ -10,6 +10,7 @@ import type {
 import { useState } from 'react'
 import { call, errorMessage } from './client'
 import { ConfirmPlan, JobTesting } from './jobs-form'
+import { Activity, stepNames, useJobActivity } from './jobs-activity'
 
 const labels = {
   planning: '规划中',
@@ -32,16 +33,6 @@ const labels = {
   fail: '未通过',
   unknown: '待核对',
 }
-const steps: Record<string, string> = {
-  implement: '开发',
-  fix: '返工',
-  'test-implement': '测试',
-  'test-fix': '测试',
-  'review-implement': '评审',
-  'review-fix': '评审',
-  'gate-implement': '验收',
-  'gate-fix': '验收',
-}
 
 export function JobStatus({ state }: { state: keyof typeof labels }) {
   return (
@@ -58,7 +49,7 @@ function Progress({ items }: { items: WebJobStep[] }) {
         <li key={index}>
           <div>
             <small>第 {item.iteration + 1} 轮</small>
-            {steps[item.nodeId] ?? item.nodeId}
+            {stepNames[item.nodeId] ?? item.nodeId}
             <JobStatus state={item.status} />
           </div>
           {item.note && <small>{item.note}</small>}
@@ -268,7 +259,15 @@ function Preview({
   )
 }
 
-export function JobDetails({ job, host, disabled, change }: JobProps & { host: WebSnapshot }) {
+export function JobDetails({
+  job: base,
+  host,
+  disabled,
+  change,
+  reload,
+}: JobProps & { host: WebSnapshot; reload: number }) {
+  const { snapshot, offline } = useJobActivity(base, reload)
+  const job = snapshot?.job ?? base
   const control = host.role === 'control'
   const team = job.mode === 'team'
   const edit = job.status === 'planned' && control
@@ -311,7 +310,9 @@ export function JobDetails({ job, host, disabled, change }: JobProps & { host: W
         {part.tests?.map((test) => (
           <TestReport key={test.round} test={test} />
         ))}
-        {part.message && part.message !== job.message && <p className="job-warn">{part.message}</p>}
+        {part.status !== 'failed' && part.message && part.message !== job.message && (
+          <p className="job-warn">{part.message}</p>
+        )}
         {part.branch && (
           // A merge or any other version change invalidates all previous preflights.
           <Preview key={version} {...{ job, index, control, disabled, change }} />
@@ -340,6 +341,7 @@ export function JobDetails({ job, host, disabled, change }: JobProps & { host: W
           )}
         </div>
         <h3>{job.goal}</h3>
+        <Activity job={job} snapshot={snapshot} offline={offline} name={name} />
         {!!criteria.length && (
           <div className="job-note">
             <strong>验收标准</strong>

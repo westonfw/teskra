@@ -24,6 +24,7 @@ function JobBoard({ workspaceId, host, mode, enabled }: Props) {
   const [issue, setIssue] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [reload, setReload] = useState(0)
   const [post] = useState(operation)
   const pending = useRef<AbortController | null>(null)
   const active = jobs?.find((job) => job.id === selection)
@@ -93,7 +94,10 @@ function JobBoard({ workspaceId, host, mode, enabled }: Props) {
           className="square"
           aria-label="刷新任务"
           title="刷新任务"
-          onClick={() => void refresh()}
+          onClick={() => {
+            setReload((n) => n + 1)
+            void refresh()
+          }}
         >
           <ReloadOutlined />
         </button>
@@ -140,6 +144,7 @@ function JobBoard({ workspaceId, host, mode, enabled }: Props) {
               {active ? (
                 <JobDetails
                   job={active}
+                  reload={reload}
                   host={host}
                   disabled={disabled}
                   change={(action) => void change(action)}
