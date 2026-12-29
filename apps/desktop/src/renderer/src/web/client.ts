@@ -68,7 +68,7 @@ export async function call<M extends Method>(
 // Only explicit retries reuse a key. An interrupted POST might already have reached the host.
 export function operation() {
   let ambiguous: { body: string; operationId: string } | null = null
-  return async <M extends 'create' | 'command' | 'feedback' | 'mailDispatch'>(
+  return async <M extends 'create' | 'command' | 'feedback' | 'mailDispatch' | 'jobCreate'>(
     method: M,
     request: Omit<RequestOf<M>, 'operationId'>,
   ) => {

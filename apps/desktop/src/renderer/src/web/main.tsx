@@ -2,6 +2,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   BranchesOutlined,
+  CheckSquareOutlined,
   CodeOutlined,
   DisconnectOutlined,
   FileSearchOutlined,
@@ -15,6 +16,7 @@ import {
   ReloadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
+  TeamOutlined,
 } from '@ant-design/icons'
 import { Drawer, Spin } from 'antd'
 import type { NativeSession, WebSnapshot } from '@teskra/contracts'
@@ -30,6 +32,13 @@ import './style.css'
 const Terminal = lazy(() => import('./terminal'))
 const Review = lazy(() => import('./review'))
 const Mailbox = lazy(() => import('./mailbox'))
+const Jobs = lazy(() => import('./jobs'))
+const modes = [
+  ['chat', '会话', 'modeChat', <MessageOutlined key="chat" />],
+  ['task', '任务', 'modeTask', <CheckSquareOutlined key="task" />],
+  ['team', '团队', 'modeTeam', <TeamOutlined key="team" />],
+] as const
+type Mode = (typeof modes)[number][0]
 const tabs = [
   ['chat', '对话', <MessageOutlined key="chat" />],
   ['files', '文件', <FolderOpenOutlined key="files" />],
@@ -76,7 +85,7 @@ function Pairing({ issue }: { issue: string | null }) {
           <div>
             <span className="eyebrow">AGENT WORKBENCH</span>
             <h1>连接开发工作台</h1>
-            <p>在浏览器里接续对话、处理审批，查看每个独立工作区的代码变更。</p>
+            <p>在浏览器里接续对话、派发开发任务，或组建 AI 团队并行开发。</p>
           </div>
           <span className="host">
             <ApiOutlined />
@@ -258,6 +267,7 @@ function Navigation({
 function Workspace({ host }: { host: WebSnapshot }) {
   const { workspaceId, sessionId, chat, issue } = useDesk()
   const [menu, setMenu] = useState(false)
+  const [mode, setMode] = useState<Mode>('chat')
   const [tab, setTab] = useState<Tab>('chat')
   const [panel, setPanel] = useState<'settings' | 'advanced' | null>(null)
   const [selection, setSelection] = useState<ToolChoice>()
@@ -270,6 +280,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
   }, [workspaceId, sessionId])
   const close = () => {
     setMenu(false)
+    setMode('chat')
     setTab('chat')
   }
   const navigation = (
@@ -319,6 +330,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
             <p>从收件箱派发已准备好的任务，跟踪多工具执行与评审结果。</p>
             <button
               onClick={() => {
+                setMode('chat')
                 setTab('mailbox')
                 setPanel(null)
               }}
@@ -335,6 +347,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
                   key={id}
                   disabled={!session}
                   onClick={() => {
+                    setMode('chat')
                     setTab(id)
                     setPanel(null)
                   }}
@@ -346,8 +359,8 @@ function Workspace({ host }: { host: WebSnapshot }) {
             )}
             <h3>桌面端</h3>
             <p>
-              任务与验收标准、工作流编排、记忆和权限管理仍在 Teskra
-              桌面端。使用相同数据目录时，请先退出 Web 宿主。
+              自定义工作流编排、记忆和权限管理仍在 Teskra 桌面端。使用相同数据目录时，请先退出 Web
+              宿主。
             </p>
           </div>
         </Drawer>
@@ -368,21 +381,41 @@ function Workspace({ host }: { host: WebSnapshot }) {
             <MenuOutlined />
           </button>
           <div className="trail">
-            <span>{workspace?.name || '工作区'}</span>
-            <h1 title={title}>{title}</h1>
-            {session && (
+            <span>{mode === 'chat' ? workspace?.name || '工作区' : '工作区'}</span>
+            <h1 title={mode === 'chat' ? title : workspace?.name}>
+              {mode === 'chat' ? title : workspace?.name}
+            </h1>
+            {mode === 'chat' && session && (
               <small data-testid="binding">
                 {sessionTool} · {sessionAccount} · {session.model ?? '跟随 CLI 配置'}
               </small>
             )}
           </div>
+          {workspace && (
+            <nav className="work-modes" aria-label="工作模式">
+              {modes.map(([id, label, action, icon]) => (
+                <button
+                  key={id}
+                  data-action={action}
+                  aria-pressed={mode === id}
+                  onClick={() => setMode(id)}
+                >
+                  {icon}
+                  {label}
+                  {id === 'chat' && mode !== 'chat' && chat?.pendingRequestId && (
+                    <i aria-label="待审批" />
+                  )}
+                </button>
+              ))}
+            </nav>
+          )}
           {host.role === 'read' && (
             <span className="readonly">
               <LockOutlined />
               只读
             </span>
           )}
-          {session && (
+          {mode === 'chat' && session && (
             <span className="isolation" title={session.worktreeId}>
               <BranchesOutlined />
               独立工作树
@@ -411,7 +444,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
             <button onClick={refresh}>重新连接</button>
           </div>
         )}
-        {workspace && (
+        {workspace && mode === 'chat' && (
           <div className="tabs">
             {tabs
               .filter(([id]) => session || id === 'chat' || id === 'mailbox')
@@ -444,6 +477,16 @@ function Workspace({ host }: { host: WebSnapshot }) {
               同步列表
             </button>
           </div>
+        ) : mode !== 'chat' ? (
+          <Suspense
+            fallback={
+              <div className="empty">
+                <Spin />
+              </div>
+            }
+          >
+            <Jobs host={host} workspaceId={workspaceId} mode={mode} enabled={canWrite} />
+          </Suspense>
         ) : !sessionId && mailbox ? (
           mailbox
         ) : !sessionId ? (
