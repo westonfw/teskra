@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
-import { createCommandRunner } from '../apps/desktop/out/server/host.mjs'
+import { createCommandRunner } from '../apps/server/out/server/host.mjs'
 import { runWebFixture } from './web-fixture.mjs'
 import { testWeb } from './test-web.mjs'
 const accepted = []

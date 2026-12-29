@@ -6,6 +6,7 @@
   "include": [
     "electron.vite.config.ts",
     "src/main",
+    "../../packages/runtime/src/**/*.d.ts",
     "src/preload",
     "src/security",
     "src/error-message-keys.test.ts"

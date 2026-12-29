@@ -7,8 +7,8 @@ import {
   type WorkbenchEventName,
 } from '@teskra/contracts'
 
-import type { RuntimeEventSource } from '../runtime/facade'
-import { isAllowedNavigation } from './navigation-policy'
+import type { RuntimeEventSource } from '@teskra/runtime/runtime/facade'
+import { isAllowedNavigation } from '@teskra/runtime/events/navigation-policy'
 
 export interface RendererWindowOptions {
   readonly preloadPath: string

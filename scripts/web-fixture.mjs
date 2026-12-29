@@ -6,7 +6,7 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 
 import assert from 'node:assert/strict'
-import { startWebHost, createCommandRunner } from '../apps/desktop/out/server/host.mjs'
+import { startWebHost, createCommandRunner } from '../apps/server/out/server/host.mjs'
 
 export async function runWebFixture(testProvider, test, secure = false) {
   const socket = createServer()
@@ -25,7 +25,7 @@ export async function runWebFixture(testProvider, test, secure = false) {
     workspaces: [repo],
     projectRoots: [projects],
     home: join(root, 'home'),
-    assets: resolve('apps/desktop/out/web'),
+    assets: resolve('apps/server/out/web'),
     testProvider,
   }
   let host

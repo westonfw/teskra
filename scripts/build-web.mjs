@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react'
 import { build } from 'vite'
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url))
-const renderer = '../apps/desktop/src/renderer/'
+const renderer = '../apps/web/'
 await build({
   root: path(renderer),
   configFile: false,
@@ -13,7 +13,7 @@ await build({
   base: '/',
   plugins: [react()],
   build: {
-    outDir: path('../apps/desktop/out/web/'),
+    outDir: path('../apps/server/out/web/'),
     emptyOutDir: true,
     rollupOptions: { input: path(renderer + 'web.html') },
   },

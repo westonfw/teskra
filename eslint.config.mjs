@@ -74,8 +74,10 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: {
         project: [
-          './apps/desktop/tsconfig.server.json',
-          './apps/desktop/tsconfig.browser.json',
+          './apps/server/tsconfig.json',
+          './apps/web/tsconfig.json',
+          './apps/client/tsconfig.json',
+          './packages/runtime/tsconfig.json',
           './apps/desktop/tsconfig.node.json',
           './apps/desktop/tsconfig.web.json',
           './apps/desktop/tsconfig.e2e.json',
@@ -125,6 +127,15 @@ export default tseslint.config(
     },
   },
   {
+    files: ['apps/client/src/launcher.js'],
+    languageOptions: { globals: { document: 'readonly', window: 'readonly' } },
+  },
+  {
+    files: ['apps/client/src/preload.cjs'],
+    languageOptions: { globals: { require: 'readonly' } },
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+  {
     files: ['tools/**/*.js'],
     languageOptions: {
       globals: {
@@ -150,8 +161,8 @@ export default tseslint.config(
     // matching block win per rule name, and the renderer block below already
     // bans ALL node builtins (child_process included), so it stays
     // authoritative for renderer files.
-    files: ['apps/desktop/src/**/*.{ts,tsx}'],
-    ignores: ['apps/desktop/src/**/*.test.{ts,tsx}'],
+    files: ['{apps/desktop,apps/client,apps/server,apps/web,packages/runtime}/src/**/*.{ts,tsx}'],
+    ignores: ['**/src/**/*.test.{ts,tsx}'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -160,19 +171,19 @@ export default tseslint.config(
             {
               name: 'child_process',
               message:
-                'Do not spawn processes here; inject CommandRunner (apps/desktop/src/main/process/command-runner.ts, TASK-012).',
+                'Do not spawn processes here; inject CommandRunner (packages/runtime/src/main/process/command-runner.ts, TASK-012).',
             },
             {
               name: 'node-pty',
               message:
-                'Do not spawn PTYs here; inject ProcessManager (apps/desktop/src/main/process/process-manager.ts, TASK-014).',
+                'Do not spawn PTYs here; inject ProcessManager (packages/runtime/src/main/process/process-manager.ts, TASK-014).',
             },
           ],
           patterns: [
             {
               group: ['node:child_process'],
               message:
-                'Do not spawn processes here; inject CommandRunner (apps/desktop/src/main/process/command-runner.ts, TASK-012).',
+                'Do not spawn processes here; inject CommandRunner (packages/runtime/src/main/process/command-runner.ts, TASK-012).',
             },
           ],
         },
@@ -184,12 +195,16 @@ export default tseslint.config(
     // exception is RendererEventBridge (TASK-021); main/index.ts owns only
     // application lifecycle. Repeat the process backend
     // restrictions here because flat-config rules replace rather than merge.
-    files: ['apps/desktop/src/main/**/*.ts'],
+    files: [
+      'apps/desktop/src/main/**/*.ts',
+      'apps/server/src/**/*.ts',
+      'packages/runtime/src/**/*.ts',
+    ],
     ignores: [
       'apps/desktop/src/main/index.ts',
       'apps/desktop/src/main/events/renderer-event-bridge.ts',
       'apps/desktop/src/main/security/safe-storage-cipher.ts',
-      'apps/desktop/src/**/*.test.ts',
+      '**/src/**/*.test.ts',
     ],
     rules: {
       'no-restricted-imports': [
@@ -225,8 +240,8 @@ export default tseslint.config(
     // other backend remains prohibited.
     // managed-pipe is ProcessManager's transport for duplex CLI protocols.
     files: [
-      'apps/desktop/src/main/process/command-runner.ts',
-      'apps/desktop/src/main/process/managed-pipe.ts',
+      'packages/runtime/src/main/process/command-runner.ts',
+      'packages/runtime/src/main/process/managed-pipe.ts',
     ],
     rules: {
       'no-restricted-imports': [
@@ -240,7 +255,7 @@ export default tseslint.config(
             {
               name: 'node-pty',
               message:
-                'Do not spawn PTYs here; inject ProcessManager (apps/desktop/src/main/process/process-manager.ts, TASK-014).',
+                'Do not spawn PTYs here; inject ProcessManager (packages/runtime/src/main/process/process-manager.ts, TASK-014).',
             },
           ],
         },
@@ -248,7 +263,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/desktop/src/main/process/process-manager.ts'],
+    files: ['packages/runtime/src/main/process/process-manager.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -307,7 +322,7 @@ export default tseslint.config(
   {
     // TASK-002: the renderer must never touch Node APIs or Electron internals;
     // it talks to the main process through window.teskra (contextBridge) only.
-    files: ['apps/desktop/src/renderer/**/*.{ts,tsx}'],
+    files: ['apps/desktop/src/renderer/**/*.{ts,tsx}', 'apps/web/src/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -331,6 +346,10 @@ export default tseslint.config(
               group: ['node:*'],
               message:
                 'Renderer must not import Node builtins (node:*); go through window.teskra IPC.',
+            },
+            {
+              group: ['@teskra/runtime', '@teskra/runtime/*', '@teskra/server', '@teskra/server/*'],
+              message: 'Use the host API instead of importing execution code into the renderer.',
             },
             {
               // TASK-003: Renderer → Preload → Main layering; the renderer
@@ -418,13 +437,14 @@ export default tseslint.config(
     // kill semantics branch on the host platform, TASK-012),
     // main/index.ts (the Electron app-lifecycle darwin check),
     // and tests (which parameterize host-dependent scenarios).
-    files: ['apps/desktop/src/**/*.{ts,tsx}'],
+    files: ['{apps/desktop,apps/client,apps/server,apps/web,packages/runtime}/src/**/*.{ts,tsx}'],
     ignores: [
-      'apps/desktop/src/main/paths.ts',
-      'apps/desktop/src/main/workspace/runtime.ts',
-      'apps/desktop/src/main/process/**',
+      'apps/client/src/main.ts',
+      'packages/runtime/src/main/paths.ts',
+      'packages/runtime/src/main/workspace/runtime.ts',
+      'packages/runtime/src/main/process/**',
       'apps/desktop/src/main/index.ts',
-      'apps/desktop/src/**/*.test.{ts,tsx}',
+      '**/src/**/*.test.{ts,tsx}',
     ],
     rules: {
       'no-restricted-syntax': [
@@ -432,17 +452,17 @@ export default tseslint.config(
         {
           selector: 'Literal[value=/\\.teskra/]',
           message:
-            'Do not hand-build ".teskra" paths; use apps/desktop/src/main/paths.ts (ADR-0003).',
+            'Do not hand-build ".teskra" paths; use packages/runtime/src/main/paths.ts (ADR-0003).',
         },
         {
           selector: 'TemplateElement[value.raw=/\\.teskra/]',
           message:
-            'Do not hand-build ".teskra" paths; use apps/desktop/src/main/paths.ts (ADR-0003).',
+            'Do not hand-build ".teskra" paths; use packages/runtime/src/main/paths.ts (ADR-0003).',
         },
         {
           selector: "MemberExpression[object.name='process'][property.name='platform']",
           message:
-            'Do not branch on process.platform; use the WorkspaceRuntime abstraction (apps/desktop/src/main/workspace/runtime.ts, TASK-010).',
+            'Do not branch on process.platform; use the WorkspaceRuntime abstraction (packages/runtime/src/main/workspace/runtime.ts, TASK-010).',
         },
       ],
     },

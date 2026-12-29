@@ -20,9 +20,9 @@ import {
   type Worktree,
 } from '@teskra/contracts'
 
-import type { TeskraRuntime } from '../runtime/facade'
+import type { TeskraRuntime } from '@teskra/runtime/runtime/facade'
 import { registerIpcRouter, type IpcMainPort } from './router'
-import { createEventBus } from '../events/event-bus'
+import { createEventBus } from '@teskra/runtime/events/event-bus'
 
 class FakeIpcMain implements IpcMainPort {
   readonly handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()

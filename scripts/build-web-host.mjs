@@ -6,11 +6,17 @@ await build({
   publicDir: false,
   envDir: false,
   define: { __TESKRA_APP_VERSION__: JSON.stringify(version) },
-  ssr: { noExternal: ['@teskra/contracts', '@teskra/shared'] },
+  ssr: { noExternal: ['@teskra/contracts', '@teskra/shared', '@teskra/runtime'] },
   build: {
-    ssr: 'apps/desktop/src/main/web/host.ts',
-    outDir: 'apps/desktop/out/server',
+    ssr: true,
+    outDir: 'apps/server/out/server',
     target: 'node22',
-    rollupOptions: { output: { entryFileNames: 'host.mjs' } },
+    rollupOptions: {
+      input: {
+        host: 'apps/server/src/main/web/host.ts',
+        companion: 'apps/server/src/companion.ts',
+      },
+      output: { entryFileNames: '[name].mjs', chunkFileNames: 'chunks/[name]-[hash].mjs' },
+    },
   },
 })

@@ -73,7 +73,7 @@ vi.mock('electron', () => ({
   shell: { openPath: vi.fn(async () => '') },
 }))
 
-vi.mock('./runtime/compose', () => ({
+vi.mock('@teskra/runtime/runtime/compose', () => ({
   // A structured startup failure keeps the shell operational — and needs no
   // filesystem, database or PTY in this entry-point test.
   composeTeskraRuntime: vi.fn(async () => ({

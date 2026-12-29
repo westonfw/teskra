@@ -1,7 +1,7 @@
 import { ipcChannelDefinitions, type IpcChannelDefinition, type IpcResult } from '@teskra/contracts'
 
-import { type InternalAppError, toPublicError } from '../errors'
-import { requireRuntimePort, type TeskraRuntime } from '../runtime/facade'
+import { type InternalAppError, toPublicError } from '@teskra/runtime/errors'
+import { requireRuntimePort, type TeskraRuntime } from '@teskra/runtime/runtime/facade'
 
 export interface IpcMainPort {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void

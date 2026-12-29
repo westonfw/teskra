@@ -8,7 +8,7 @@ import {
   type WorkbenchEventEnvelope,
 } from '@teskra/contracts'
 import { createRendererEventSubscriptions } from './event-subscriptions'
-import { APP_VERSION } from '../main/build-info'
+import { APP_VERSION } from '@teskra/runtime/build-info'
 
 // The preload bundle is self-contained under sandbox:true. Renderer code gets
 // domain methods only — never ipcRenderer and never a generic exec(channel).

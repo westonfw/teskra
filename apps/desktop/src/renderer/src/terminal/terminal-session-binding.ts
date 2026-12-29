@@ -2,15 +2,8 @@ import type { IpcResult } from '@teskra/contracts'
 
 import type { TranslationKey } from '../i18n'
 
-export interface Disposable {
-  dispose(): void
-}
-
-export interface TerminalSurface {
-  write(data: string): void
-  onData(handler: (data: string) => void): Disposable
-  onResize(handler: (size: { cols: number; rows: number }) => void): Disposable
-}
+import type { TerminalSurface } from '../../../../../web/src/terminal/surface'
+export type { Disposable, TerminalSurface } from '../../../../../web/src/terminal/surface'
 
 export interface TerminalSessionTransport {
   write(terminalId: string, data: string): Promise<IpcResult<void>>

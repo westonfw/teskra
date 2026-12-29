@@ -3,10 +3,10 @@ import { join } from 'node:path'
 
 import { createRendererEventBridge, type RendererEventBridge } from './events/renderer-event-bridge'
 import { registerIpcRouter } from './ipc/router'
-import { getLogger } from './logger'
-import { createTeskraPaths } from './paths'
-import { composeTeskraRuntime } from './runtime/compose'
-import type { TeskraRuntime } from './runtime/facade'
+import { getLogger } from '@teskra/runtime/logger'
+import { createTeskraPaths } from '@teskra/runtime/paths'
+import { composeTeskraRuntime } from '@teskra/runtime/runtime/compose'
+import type { TeskraRuntime } from '@teskra/runtime/runtime/facade'
 import { createSafeStorageCipher } from './security/safe-storage-cipher'
 
 let runtime: TeskraRuntime | undefined

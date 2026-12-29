@@ -1,0 +1,28 @@
+{
+  "name": "@teskra/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./db": "./src/main/db/index.ts",
+    "./db/repositories": "./src/main/db/repositories/index.ts",
+    "./*": "./src/main/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@teskra/contracts": "0.1.0",
+    "@teskra/shared": "0.1.0",
+    "better-sqlite3": "13.0.3",
+    "node-pty": "1.1.0",
+    "pino": "10.3.1",
+    "yaml": "2.9.1",
+    "zod": "4.5.4"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "22.20.1"
+  }
+}

@@ -5,6 +5,9 @@ import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, URL } from 'node:url'
 
+const standalone =
+  createRequire(import.meta.url)('../package.json').name === '@teskra/server-release'
+const buildDirectory = new URL(standalone ? '../' : '../apps/server/out/', import.meta.url)
 const usage =
   'npm run web -- [--workspace <项目>] [--root <允许浏览的绝对目录>] [--trust] [--agent-path <id>=<absolute-path> ...] [--origin https://host:port --bind address --cert cert.pem --key key.pem]'
 class SetupError extends Error {}
@@ -133,7 +136,7 @@ export function parseWebArgs(args, version = process.versions.node) {
   return values
 }
 
-export async function loadWebHost(out = new URL('../apps/desktop/out/', import.meta.url)) {
+export async function loadWebHost(out = buildDirectory) {
   const entry = new URL('server/host.mjs', out)
   const assets = new URL('web/', out)
   try {
@@ -161,7 +164,7 @@ async function main() {
   if (values.help) return console.log(usage)
   // A fresh checkout can start with just npm run web. Keep repeat startup
   // fast, including machines that only deploy the prebuilt host and page.
-  const out = new URL('../apps/desktop/out/', import.meta.url)
+  const out = buildDirectory
   const built = await Promise.all([
     access(new URL('server/host.mjs', out)),
     access(new URL('web/web.html', out)),
@@ -169,6 +172,8 @@ async function main() {
     () => true,
     () => false,
   )
+  if (standalone && (values.rebuild || !built))
+    throw new SetupError('请重新解压完整的服务端发行包。')
   if (values.rebuild || !built) {
     console.log('正在构建 Web 工作台…')
     await import('./build-web.mjs')

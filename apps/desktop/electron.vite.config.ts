@@ -51,7 +51,11 @@ export default defineConfig({
     // TASK-003: @teskra/contracts ships TypeScript sources (exports point at
     // ./src/*.ts), so it cannot stay an external runtime require — bundle it
     // (and its zod dependency) into the main-process output.
-    plugins: [externalizeDepsPlugin({ exclude: ['@teskra/contracts', '@teskra/shared', 'zod'] })],
+    plugins: [
+      externalizeDepsPlugin({
+        exclude: ['@teskra/contracts', '@teskra/shared', '@teskra/runtime', 'zod'],
+      }),
+    ],
     define: appVersionDefine,
   },
   preload: {

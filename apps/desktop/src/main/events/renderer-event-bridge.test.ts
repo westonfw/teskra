@@ -1,7 +1,7 @@
 import { RENDERER_EVENT_CHANNEL } from '@teskra/contracts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { createEventBus } from './event-bus'
+import { createEventBus } from '@teskra/runtime/events/event-bus'
 import { createRendererEventBridge } from './renderer-event-bridge'
 
 const electron = vi.hoisted(() => {

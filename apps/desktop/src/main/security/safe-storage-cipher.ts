@@ -1,6 +1,6 @@
 import { safeStorage } from 'electron'
 
-import type { CredentialCipher } from './credential-store'
+import type { CredentialCipher } from '@teskra/runtime/security/credential-store'
 
 /**
  * TASK-088: the only Electron-backed CredentialCipher. safeStorage uses DPAPI
