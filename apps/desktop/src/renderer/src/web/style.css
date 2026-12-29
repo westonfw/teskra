@@ -1106,3 +1106,13 @@ article p {
     padding: 8px 12px;
   }
 }
+.left .project-heading {
+  display: flex;
+  align-items: center;
+  margin-top: 0;
+}
+.left .project-heading button:not(.new) {
+  font-size: 13px;
+  color: #85e5cf;
+  padding: 6px;
+}

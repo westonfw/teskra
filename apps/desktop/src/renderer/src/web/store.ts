@@ -30,15 +30,18 @@ const { getState: get, setState: set } = useDesk
 
 // Restore the selected session across a page reload. No credentials or transcripts are stored.
 const selectionKey = 'teskra.web.selection'
-function remembered() {
+const projectKey = 'teskra.web.project'
+function remembered(key = selectionKey) {
   try {
-    return sessionStorage.getItem(selectionKey)
+    return sessionStorage.getItem(key)
   } catch {
     return null
   }
 }
-function remember(id: string) {
+function remember(id: string, workspaceId = '') {
   try {
+    if (workspaceId) sessionStorage.setItem(projectKey, workspaceId)
+    else sessionStorage.removeItem(projectKey)
     if (id) sessionStorage.setItem(selectionKey, id)
     else sessionStorage.removeItem(selectionKey)
   } catch {
@@ -75,10 +78,11 @@ function install(host: WebSnapshot) {
   }
   const state = get()
   const first = !state.host
+  const preferred = first ? remembered(projectKey) : state.workspaceId
   const selected = host.sessions.find((s) => s.id === (first ? remembered() : state.sessionId))
   const workspaceId =
     selected?.workspaceId ??
-    host.workspaces.find((w) => w.id === state.workspaceId)?.id ??
+    host.workspaces.find((w) => w.id === preferred)?.id ??
     host.workspaces[0]?.id ??
     ''
   const session =
@@ -104,7 +108,7 @@ function install(host: WebSnapshot) {
 }
 
 export function choose(workspaceId: string, sessionId = '') {
-  remember(sessionId)
+  remember(sessionId, workspaceId)
   set({ workspaceId, sessionId, chat: get().chat?.session.id === sessionId ? get().chat : null })
   refresh()
 }
@@ -155,9 +159,9 @@ async function synchronize() {
   try {
     do {
       dirty = false
-      const selected = get().sessionId
+      const { sessionId: selected, workspaceId } = get()
       const host = await call('state', {})
-      if (selected !== get().sessionId) continue
+      if (selected !== get().sessionId || workspaceId !== get().workspaceId) continue
       install(host)
       const { sessionId } = get()
       if (!get().host) return

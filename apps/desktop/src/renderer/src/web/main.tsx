@@ -32,6 +32,7 @@ import './style.css'
 const Terminal = lazy(() => import('./terminal'))
 const Review = lazy(() => import('./review'))
 const Mailbox = lazy(() => import('./mailbox'))
+const Projects = lazy(() => import('./projects'))
 const Jobs = lazy(() => import('./jobs'))
 const modes = [
   ['chat', '会话', 'modeChat', <MessageOutlined key="chat" />],
@@ -147,11 +148,12 @@ function Navigation({
 }: {
   host: WebSnapshot
   close: () => void
-  openPanel: (panel: 'settings' | 'advanced') => void
+  openPanel: (panel: 'settings' | 'advanced' | 'projects') => void
 }) {
   const { workspaceId, sessionId, issue } = useDesk()
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
+  const project = host.workspaces.find((w) => w.id === workspaceId)
   const sessions = host.sessions.filter((s) => s.workspaceId === workspaceId)
   const shown = sessions.filter((s) => s.title.toLowerCase().includes(filter.trim().toLowerCase()))
   const title = (s: NativeSession) =>
@@ -164,9 +166,13 @@ function Navigation({
   return (
     <nav className="left" aria-label="工作区与会话">
       <Brand />
-      <label className="caption" htmlFor="workspace">
-        工作区
-      </label>
+      <div className="caption project-heading">
+        <label htmlFor="workspace">当前项目</label>
+        <button data-action="projects" onClick={() => openPanel('projects')}>
+          <FolderOpenOutlined />
+          项目管理
+        </button>
+      </div>
       <select
         id="workspace"
         value={workspaceId}
@@ -178,7 +184,7 @@ function Navigation({
           close()
         }}
       >
-        {!host.workspaces.length && <option value="">没有可用工作区</option>}
+        {!host.workspaces.length && <option value="">尚未打开项目</option>}
         {host.workspaces.map((w) => (
           <option key={w.id} value={w.id}>
             {w.name}
@@ -189,7 +195,7 @@ function Navigation({
         <button
           className="new"
           data-action="new"
-          disabled={!workspaceId}
+          disabled={!project || (project.kind === 'git' && project.ready === false)}
           onClick={() => select('')}
         >
           <PlusOutlined />
@@ -267,11 +273,19 @@ function Navigation({
 function Workspace({ host }: { host: WebSnapshot }) {
   const { workspaceId, sessionId, chat, issue } = useDesk()
   const [menu, setMenu] = useState(false)
-  const [mode, setMode] = useState<Mode>('chat')
-  const [tab, setTab] = useState<Tab>('chat')
-  const [panel, setPanel] = useState<'settings' | 'advanced' | null>(null)
+  const [requestedMode, setMode] = useState<Mode>('chat')
+  const [requestedTab, setTab] = useState<Tab>('chat')
+  const [panel, setPanel] = useState<'settings' | 'advanced' | 'projects' | null>(null)
   const [selection, setSelection] = useState<ToolChoice>()
   const workspace = host.workspaces.find((w) => w.id === workspaceId)
+  const direct = workspace?.kind === 'folder'
+  const pendingGit = workspace?.kind === 'git' && workspace.ready === false
+  const git = !!workspace && !direct && !pendingGit
+  const mode = git ? requestedMode : 'chat'
+  const tab =
+    (!git && requestedTab === 'mailbox') || (direct && requestedTab === 'diff')
+      ? 'chat'
+      : requestedTab
   const session = chat?.session ?? host.sessions.find((s) => s.id === sessionId)
   const canWrite = host.role === 'control' && !issue
   const title = session?.title ?? (host.role === 'read' ? '只读工作区' : '新建会话')
@@ -313,6 +327,20 @@ function Workspace({ host }: { host: WebSnapshot }) {
   return (
     <div className="desk">
       <aside>{navigation}</aside>
+      {panel === 'projects' && (
+        <Suspense fallback={<Spin fullscreen />}>
+          <Projects
+            host={host}
+            workspaceId={workspaceId}
+            onClose={() => setPanel(null)}
+            onSelect={(id, sessionId) => {
+              choose(id, sessionId ?? host.sessions.find((s) => s.workspaceId === id)?.id)
+              close()
+              setPanel(null)
+            }}
+          />
+        </Suspense>
+      )}
       {panel === 'settings' && host.role === 'control' && (
         <ToolsPanel
           key={workspaceId}
@@ -334,15 +362,15 @@ function Workspace({ host }: { host: WebSnapshot }) {
                 setTab('mailbox')
                 setPanel(null)
               }}
-              disabled={!workspace}
+              disabled={!git}
             >
               <InboxOutlined />
               工作区收件箱
             </button>
-            <h3>会话工作树</h3>
+            <h3>{direct ? '项目文件夹' : '会话工作树'}</h3>
             {!session && <p>选择会话后可检查文件、评审变更或打开终端。</p>}
             {tabs.map(([id, label, icon]) =>
-              id === 'chat' || id === 'mailbox' ? null : (
+              id === 'chat' || id === 'mailbox' || (direct && id === 'diff') ? null : (
                 <button
                   key={id}
                   disabled={!session}
@@ -391,7 +419,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
               </small>
             )}
           </div>
-          {workspace && (
+          {git && (
             <nav className="work-modes" aria-label="工作模式">
               {modes.map(([id, label, action, icon]) => (
                 <button
@@ -415,7 +443,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
               只读
             </span>
           )}
-          {mode === 'chat' && session && (
+          {mode === 'chat' && session && !direct && (
             <span className="isolation" title={session.worktreeId}>
               <BranchesOutlined />
               独立工作树
@@ -444,10 +472,17 @@ function Workspace({ host }: { host: WebSnapshot }) {
             <button onClick={refresh}>重新连接</button>
           </div>
         )}
+        {direct && (
+          <div className="notice" data-testid="directNotice" role="status">
+            普通文件夹 · 直接修改主工作区，未做隔离。任务和团队模式需要 Git 仓库。
+          </div>
+        )}
         {workspace && mode === 'chat' && (
           <div className="tabs">
             {tabs
-              .filter(([id]) => session || id === 'chat' || id === 'mailbox')
+              .filter(([id]) =>
+                id === 'mailbox' ? git : id === 'chat' || (session && (!direct || id !== 'diff')),
+              )
               .map(([id, label, icon]) => (
                 <button
                   key={id}
@@ -470,12 +505,29 @@ function Workspace({ host }: { host: WebSnapshot }) {
         {!workspace ? (
           <div className="empty">
             <FolderOpenOutlined />
-            <h2>尚无已授权工作区</h2>
-            <p>请在执行主机添加工作区并授予访问权限，再同步列表。</p>
-            <button onClick={refresh}>
-              <ReloadOutlined />
-              同步列表
-            </button>
+            <h2>打开一个项目</h2>
+            {host.role === 'control' ? (
+              <>
+                <p>从执行主机添加已有项目、新建文件夹或克隆 Git 仓库。</p>
+                <button
+                  className="primary"
+                  data-action="addProject"
+                  onClick={() => setPanel('projects')}
+                >
+                  <PlusOutlined />
+                  添加项目
+                </button>
+              </>
+            ) : (
+              <p>请等待控制设备打开项目，列表会自动同步。</p>
+            )}
+          </div>
+        ) : pendingGit && !sessionId ? (
+          <div className="empty">
+            <BranchesOutlined />
+            <h2>仓库还不能创建工作树</h2>
+            <p>请在主机完成首次提交并切换到命名分支，然后刷新项目列表。</p>
+            <button onClick={() => setPanel('projects')}>项目管理</button>
           </div>
         ) : mode !== 'chat' ? (
           <Suspense
@@ -485,7 +537,13 @@ function Workspace({ host }: { host: WebSnapshot }) {
               </div>
             }
           >
-            <Jobs host={host} workspaceId={workspaceId} mode={mode} enabled={canWrite} />
+            <Jobs
+              key={workspaceId}
+              host={host}
+              workspaceId={workspaceId}
+              mode={mode}
+              enabled={canWrite}
+            />
           </Suspense>
         ) : !sessionId && mailbox ? (
           mailbox

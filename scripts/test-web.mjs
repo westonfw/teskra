@@ -33,6 +33,123 @@ async function authorize(page, url, code) {
   )
 }
 
+async function openProjects(page) {
+  const menu = page.getByRole('button', { name: '会话列表', exact: true })
+  if (await menu.isVisible()) await menu.click()
+  await page.locator('[data-action="projects"]:visible').click()
+  await visible(action(page, 'projectSelect').first())
+}
+
+async function clipProjects(page) {
+  await clip(page)
+  const dialog = page.locator('.projects-panel')
+  const { width } = page.viewportSize()
+  await expect.poll(async () => (await dialog.boundingBox())?.width).toBeLessThanOrEqual(width)
+  assert.ok(
+    await dialog.locator('.ant-drawer-body').evaluate((el) => el.scrollWidth <= el.clientWidth),
+  )
+}
+
+async function checkReadProjects(page) {
+  await openProjects(page)
+  await expect(page.locator('.projects-panel code')).toHaveCount(0)
+  for (const name of ['projectAdd', 'projectHide', 'projectRestore', 'projectRemove']) {
+    await expect(action(page, name)).toHaveCount(0)
+  }
+  await action(page, 'projectTrees').click()
+  await visible(action(page, 'treeOpen'))
+  for (const name of ['treeCreate', 'treeArchive', 'treeRestore']) {
+    await expect(action(page, name)).toHaveCount(0)
+  }
+  await clipProjects(page)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.projects-panel')).toHaveCount(0)
+}
+
+async function checkProjects(page) {
+  const dialog = page.locator('.projects-panel')
+  const current = page.locator('aside #workspace option:checked')
+  const original = await current.textContent()
+  const git = 'browser-project'
+  const folder = 'browser-notes'
+  const title = '检查空会话'
+  const row = (name) => dialog.locator('.projects-card').filter({ hasText: name })
+  async function confirm(button, name) {
+    const [text] = await Promise.all([
+      page.waitForEvent('dialog').then(async (prompt) => {
+        const message = prompt.message()
+        await prompt.accept()
+        return message
+      }),
+      button.click(),
+    ])
+    assert.ok(text.includes(name))
+  }
+  async function create(kind, name) {
+    await openProjects(page)
+    await action(page, 'projectAdd').click()
+    await action(page, 'projectNew').click()
+    await action(page, 'projectKind').selectOption(kind)
+    await action(page, 'projectName').fill(name)
+    await clipProjects(page)
+    if (kind === 'git') {
+      page.once('dialog', (prompt) => prompt.dismiss())
+      await action(page, 'projectSubmit').click()
+      await expect(action(page, 'projectName')).toHaveValue(name)
+    }
+    await confirm(action(page, 'projectSubmit'), name)
+    await expect(dialog).toHaveCount(0, { timeout })
+    await expect(current).toHaveText(name, { timeout })
+  }
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  await create('git', git)
+  await openProjects(page)
+  await action(page, 'projectTrees').click()
+  await action(page, 'treeName').fill(title)
+  await clipProjects(page)
+  const request = page.waitForRequest('**/api/create')
+  await action(page, 'treeCreate').click()
+  assert.equal((await request).postDataJSON().empty, true)
+  await expect(page.locator('.bar h1')).toHaveText(title, { timeout })
+  await openProjects(page)
+  await action(page, 'projectTrees').click()
+  await action(page, 'treeArchive').click()
+  await visible(action(page, 'treeRestore'))
+  await expect(action(page, 'treeOpen')).toHaveCount(0)
+  await action(page, 'treeRestore').click()
+  await action(page, 'treeOpen').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.bar h1')).toHaveText(title, { timeout })
+
+  await create('folder', folder)
+  await visible(page.getByTestId('directNotice'))
+  await clip(page)
+  await page.setViewportSize({ width: 1360, height: 850 })
+  await openProjects(page)
+  await action(row(original), 'projectSelect').click()
+  await expect(current).toHaveText(original, { timeout })
+  await expect(page.getByTestId('directNotice')).toHaveCount(0)
+  await openProjects(page)
+  await confirm(action(row(folder), 'projectHide'), folder)
+  await confirm(action(row(folder), 'projectRestore'), folder)
+  await visible(action(row(folder), 'projectSelect'))
+  // Keep the original fixture's single visible session for the host restart checks.
+  for (const name of [git, folder]) {
+    await confirm(action(row(name), 'projectRemove'), name)
+    await expect(action(page, 'projectSelect')).toHaveCount(name === git ? 2 : 1, { timeout })
+  }
+  await action(page, 'projectAdd').click()
+  await expect(action(page, 'projectEntry')).toHaveCount(2)
+  await action(page, 'projectBatch').click()
+  await action(page, 'projectScan').click()
+  await expect(action(page, 'projectPick')).toHaveCount(1, { timeout })
+  await action(page, 'projectPick').check()
+  await expect(action(page, 'projectSubmit')).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+}
+
 // Keep the task version fixed while the worker is active, then finish the job.
 async function checkJobActivity(page, { workspaceId, workers, reviewers }) {
   const createdAt = new Date(Date.now() - 120_000).toISOString()
@@ -298,6 +415,7 @@ export async function testWeb({ url, code, pair, revoke, restart, detachCheckout
     const readerCode = await pair('read')
     await authorize(reader, url, readerCode)
     await visible(reader.locator('div.approval'))
+    await checkReadProjects(reader)
     for (const write of [
       'allow',
       'deny',
@@ -456,11 +574,12 @@ export async function testWeb({ url, code, pair, revoke, restart, detachCheckout
     await visible(restored.locator('.jobs [data-status="cancelled"]').first())
     await action(restored, 'modeChat').click()
     await checkJobActivity(restored, task)
+    await checkProjects(restored)
     await action(restored, 'logout').click()
     await visible(restored.getByLabel('配对码', { exact: true }))
     assert.deepEqual(failures, [])
     console.log(
-      'Web browser tests passed for pairing, approvals, queue, replay, review, terminal, revocation, restart and job activity.',
+      'Web browser tests passed for pairing, approvals, queue, replay, review, terminal, revocation, restart, job activity, projects and worktrees.',
     )
   } finally {
     await browser.close()

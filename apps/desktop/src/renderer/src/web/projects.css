@@ -1,0 +1,284 @@
+.projects-panel .ant-drawer-body {
+  padding: 0 24px 24px;
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+
+.projects-panel p {
+  margin: 0;
+  color: #526574;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.projects-panel p.error {
+  color: #a73337;
+}
+
+.projects-panel h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.projects-top,
+.projects-body,
+.projects-stack,
+.projects-body label,
+.projects-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 10px;
+}
+
+.projects-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: white;
+  padding: 16px 0;
+}
+
+.projects-top p[role] {
+  background: #f1f6f7;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+.projects-top p.error {
+  background: #fff1ef;
+}
+
+.projects-body {
+  gap: 16px;
+  border: 0;
+  margin: 0;
+  padding: 0 0 env(safe-area-inset-bottom);
+}
+
+.projects-nav,
+.projects-modes {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.projects-nav {
+  padding: 4px;
+  background: #edf2f5;
+  border-radius: 10px;
+}
+
+.projects-nav button {
+  background: transparent;
+  border: 0;
+  padding: 6px;
+  color: #475968;
+}
+
+.projects-nav button[aria-pressed='true'] {
+  background: white;
+  color: var(--teal);
+  box-shadow: 0 1px 4px #12233018;
+}
+
+.projects-modes button {
+  padding: 10px 4px;
+}
+
+.projects-modes button[aria-pressed='true'] {
+  color: var(--teal);
+  border-color: var(--teal);
+  background: #e8f6f3;
+}
+
+.projects-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.projects-tree-form {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+}
+
+.projects-body label {
+  color: #435867;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.projects-body :is(input:not([type='checkbox']), select) {
+  width: 100%;
+  height: 40px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  background: white;
+  color: var(--ink);
+  padding: 6px 10px;
+}
+
+.projects-row button,
+.projects-body button.primary {
+  min-height: 40px;
+}
+
+.projects-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.projects-info {
+  flex: 1 1 200px;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.projects-info .anticon {
+  color: var(--teal);
+}
+
+.projects-info code {
+  color: #465c6d;
+}
+
+.projects-badge {
+  display: inline-block;
+  background: #e5f6f1;
+  color: var(--teal);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 12px;
+}
+
+.projects-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.projects-buttons:empty {
+  display: none;
+}
+
+.projects-hint {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+  background: #f6f8fa;
+  overflow-wrap: anywhere;
+}
+
+.projects-more summary {
+  cursor: pointer;
+  color: var(--teal);
+}
+
+.projects-more[open] summary {
+  margin-bottom: 8px;
+}
+
+.projects-directory {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-y: auto;
+  max-height: clamp(135px, 26dvh, 250px);
+  padding: 4px;
+}
+
+.projects-directory > :is(button, label) {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 9px 10px;
+  gap: 10px;
+  border: 0;
+  cursor: pointer;
+  border-radius: 6px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.projects-directory input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--teal);
+  flex-shrink: 0;
+}
+
+.projects-directory label:hover {
+  background: #ecf7f5;
+}
+
+.projects-directory .anticon {
+  color: var(--teal);
+}
+
+.projects-directory button .anticon:last-child {
+  color: var(--quiet);
+  margin-left: auto;
+  font-size: 11px;
+}
+
+.projects-directory p {
+  padding: 8px;
+}
+
+@media (max-width: 540px) {
+  .projects-panel .ant-drawer-body {
+    padding: 0 14px 16px;
+  }
+
+  .projects-top {
+    padding: 12px 0;
+  }
+
+  .projects-body {
+    gap: 12px;
+  }
+
+  .projects-body :is(input:not([type='checkbox']), select) {
+    font-size: 16px;
+  }
+
+  .projects-body button {
+    min-height: 42px;
+    padding-inline: 8px;
+  }
+
+  .projects-modes button {
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 0;
+    font-size: 13px;
+  }
+
+  .projects-tree-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .projects-tree-form button {
+    grid-column: 1/-1;
+  }
+
+  .projects-buttons,
+  .projects-buttons button {
+    flex: 1;
+  }
+
+  .projects-buttons {
+    flex-basis: 100%;
+  }
+}

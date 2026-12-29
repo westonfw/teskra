@@ -46,7 +46,10 @@ function ToolDetails({
   tool,
   selection,
 }: Props & { tool: WebAgentCheck }) {
-  const p = useToolPicker(host, workspaceId, tool.agentType, enabled, selection)
+  const project = host.workspaces.find((w) => w.id === workspaceId)
+  const direct = project?.kind === 'folder'
+  const canTest = !!project && (direct || project.ready !== false)
+  const p = useToolPicker(host, workspaceId, tool.agentType, enabled && !!project, selection)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [submit] = useState(operation)
@@ -56,9 +59,12 @@ function ToolDetails({
     if (disabled) return
     if (
       action === 'test' &&
-      (!p.usable ||
+      (!canTest ||
+        !p.usable ||
         !window.confirm(
-          '将为当前项目新建一个隔离会话，发送一条测试消息并打开对话。这会使用模型额度，离开当前页面时会清空未发送的草稿。继续吗？',
+          direct
+            ? '本次测试会在原文件夹中新建会话，直接修改主工作区，未做隔离。将向模型发送消息并消耗额度，未发送的草稿会清空。继续吗？'
+            : '将为当前项目新建一个隔离会话，发送一条测试消息并打开对话。这会使用模型额度，离开当前页面时会清空未发送的草稿。继续吗？',
         ))
     )
       return
@@ -71,6 +77,7 @@ function ToolDetails({
       } else {
         const created = await submit('create', {
           ...p.request,
+          ...(direct && { direct: true as const }),
           title: '这是一次连接测试。不要使用任何工具，请只回复 OK。',
         })
         if (useDesk.getState().workspaceId === workspaceId) {
@@ -92,7 +99,8 @@ function ToolDetails({
         </span>
         {tool.headless && tool.status !== 'ready' && <span> 可用于收件箱任务。</span>}
       </div>
-      {p.available && (
+      {p.available && !project && <p>请先添加或选择项目，再检查连接和测试对话。</p>}
+      {p.available && project && (
         <>
           <div className="selectors">
             <AccountAndModel picker={p} disabled={disabled} />
@@ -118,7 +126,7 @@ function ToolDetails({
             className="primary"
             data-action="testAgent"
             onClick={() => void perform('test')}
-            disabled={!p.usable || disabled}
+            disabled={!canTest || !p.usable || disabled}
           >
             <ExperimentOutlined />
             真实对话测试

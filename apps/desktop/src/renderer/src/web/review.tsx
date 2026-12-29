@@ -33,7 +33,8 @@ function FileContents({
   const lines = (file.text ?? '').split('\n')
   const pageSize = 250
   const { version } = file
-  const allowed = enabled && !!version && !pending && session.status !== 'uncertain'
+  const allowed =
+    !session.direct && enabled && !!version && !pending && session.status !== 'uncertain'
   async function send() {
     if (!allowed || !target || !note.trim() || !version) return
     setPending(true)
@@ -226,7 +227,10 @@ export default function Review({ mode, session, enabled }: Props & { mode: 'file
     setPath(next)
   }
   return (
-    <section className="inspector" aria-label={mode === 'diff' ? '变更审查' : '工作树文件'}>
+    <section
+      className="inspector"
+      aria-label={mode === 'diff' ? '变更审查' : session.direct ? '项目文件' : '工作树文件'}
+    >
       <header>
         {path && (
           <button
@@ -237,7 +241,9 @@ export default function Review({ mode, session, enabled }: Props & { mode: 'file
             <ArrowLeftOutlined />
           </button>
         )}
-        <b title={path}>{mode === 'diff' ? 'Git 变更' : path || '工作树文件'}</b>
+        <b title={path}>
+          {mode === 'diff' ? 'Git 变更' : path || (session.direct ? '项目文件' : '工作树文件')}
+        </b>
         <button className="square" aria-label="刷新内容" onClick={() => reload(revision + 1)}>
           <ReloadOutlined />
         </button>

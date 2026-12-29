@@ -42,6 +42,7 @@ export function NewSession({
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [submit] = useState(operation)
+  const direct = host.workspaces.find((w) => w.id === workspaceId)?.kind === 'folder'
   const preferred = host.defaultAgent ?? host.agents[0]?.agentType ?? ''
   const [agent, setAgent] = useState(preferred)
   const [manual, setManual] = useState(false)
@@ -54,12 +55,18 @@ export function NewSession({
   }, [agent, preferred, untouched])
   async function start() {
     if (!valid) return
+    if (
+      direct &&
+      !window.confirm('这次会话将直接修改主工作区，未做隔离。确认允许工具在原文件夹中操作吗？')
+    )
+      return
     setPending(true)
     setError('')
     try {
       const created = await submit('create', {
         ...picker.request,
         title: text.trim(),
+        ...(direct && { direct: true as const }),
       })
       const state = useDesk.getState()
       if (state.workspaceId === workspaceId && !state.sessionId) choose(workspaceId, created.id)
@@ -88,7 +95,10 @@ export function NewSession({
           </button>
         </div>
         <h2>新建会话</h2>
-        <p>首条消息会自动创建独立的 Git 工作树。工具、账号和模型选择会保存在本次会话中。</p>
+        <p>
+          {direct ? 'AI 工具将在原文件夹中执行。' : '首条消息会自动创建独立的 Git 工作树。'}
+          工具、账号和模型选择会保存在本次会话中。
+        </p>
         <div className="selectors session-fields">
           <label>
             AI 工具（CLI）

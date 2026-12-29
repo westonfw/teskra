@@ -17,11 +17,13 @@ export async function runWebFixture(testProvider, test, secure = false) {
   await once(socket, 'close')
   const root = await mkdtemp(join(tmpdir(), 'teskra-browser-'))
   const repo = join(root, 'repo')
+  const projects = join(root, 'projects')
   const commands = createCommandRunner()
   const options = {
     origin,
     trust: true,
     workspaces: [repo],
+    projectRoots: [projects],
     home: join(root, 'home'),
     assets: resolve('apps/desktop/out/web'),
     testProvider,
@@ -57,6 +59,7 @@ export async function runWebFixture(testProvider, test, secure = false) {
         key: await readFile(join(root, 'test.key')),
       }
     }
+    await mkdir(projects)
     await mkdir(repo)
     await writeFile(join(repo, 'README.md'), '# Web fixture\nExample text\n')
     for (const args of [

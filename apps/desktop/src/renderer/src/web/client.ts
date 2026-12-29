@@ -37,7 +37,9 @@ export async function call<M extends Method>(
       body: JSON.stringify(request),
       signal: AbortSignal.any([
         active.signal,
-        AbortSignal.timeout(30000),
+        AbortSignal.timeout(
+          ['projectCreate', 'projectScan', 'projectAdd'].includes(method) ? 150000 : 30000,
+        ),
         ...(options.signal ? [options.signal] : []),
       ]),
       keepalive: options.keepalive ?? false,
