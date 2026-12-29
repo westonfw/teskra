@@ -1,0 +1,67 @@
+.project-grants-manage {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 14px;
+}
+.project-grants-manage > summary {
+  padding-block: 12px;
+  font-size: 14px;
+  color: var(--teal);
+  cursor: pointer;
+  font-weight: 550;
+}
+.project-grants-manage > summary span:last-child {
+  font-size: 12px;
+  color: var(--quiet);
+  margin-left: 6px;
+}
+.project-grants-manage[open] {
+  padding-bottom: 14px;
+}
+.project-grants .projects-row:has(label:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-grants .grant-parent {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  padding: 8px 10px;
+  white-space: normal;
+  gap: 4px 10px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--teal);
+}
+.project-grants bdi {
+  font: 13px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.projects-body .grant-duration {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  min-height: 32px;
+}
+.grant-duration input {
+  accent-color: var(--teal);
+  width: 16px;
+  height: 16px;
+  margin: 0 3px 0 0;
+}
+.project-grants .projects-info p {
+  font-size: 12px;
+}
+.projects-body p.project-access-notice {
+  background: #e8f6f3;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--teal);
+}
+@media (max-width: 480px) {
+  .project-grants .projects-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .project-grants-manage {
+    padding-inline: 9px;
+  }
+}

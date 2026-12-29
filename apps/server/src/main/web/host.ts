@@ -12,6 +12,7 @@ import { discoverAgents, type AgentTarget } from '../native/resources'
 import type { openNativeProvider, probeNativeProvider } from '../native/providers'
 import { createMailbox } from '../native/mailbox'
 import { createWebProjects, projectTrees } from './projects'
+import { createDirectoryPicker } from './directory-picker'
 import { containsSecretValue } from '@teskra/runtime/redact'
 import { createWebJobs, createConfirmedTask } from './jobs'
 import { createSessionDelivery } from './session-delivery'
@@ -69,6 +70,9 @@ export async function startWebHost(options: HostOptions) {
   let http: ReturnType<typeof createWebHttp> | undefined
   let controller: ReturnType<typeof createNativeController> | undefined
   let terminals: ReturnType<typeof createWebTerminals> | undefined
+  const localManagement =
+    url.protocol === 'http:' && url.hostname === '127.0.0.1' && bind === '127.0.0.1'
+  let picker: ReturnType<typeof createDirectoryPicker> | undefined
   let closed = false
   let shutdown: Promise<void> | undefined
   function close() {
@@ -76,6 +80,7 @@ export async function startWebHost(options: HostOptions) {
   }
   async function drain() {
     closed = true
+    picker?.dispose()
     jobs?.stop()
     mailbox?.stop()
     // Stop admission before yielding. Server.close only drains sockets; a
@@ -98,7 +103,12 @@ export async function startWebHost(options: HostOptions) {
           '。',
       )
     }
-    const projects = await createWebProjects(runtime, services, options)
+    const projects = await createWebProjects(runtime, services, {
+      ...options,
+      paths,
+      localManagement,
+    })
+    if (localManagement) picker = createDirectoryPicker(services)
     const { roots } = projects
     const ref = hostWorkspaceRef()
     const local = unwrap(services.runtimeFor(ref))
@@ -301,12 +311,27 @@ export async function startWebHost(options: HostOptions) {
         case 'sessionMerge':
           authorize()
           return delivery.merge(webRequests.sessionMerge.parse(body), authorize)
+        case 'projectPickDirectory':
+          authorize()
+          requireWeb(
+            localManagement && picker?.available,
+            '此主机无法打开目录选择器，请直接填写路径。',
+          )
+          return picker.pick(authorize)
+        case 'projectGrant':
+          authorize()
+          requireWeb(localManagement, '请在执行主机管理目录授权。')
+          await projects.grant(webRequests.projectGrant.parse(body), authorize)
+          wake()
+          return
         case 'projectList': {
           const before = projects.summary()
           const result = await projects.list(device.role === 'control')
           if (before.some((p) => !p.ready && result.projects.some((w) => w.id === p.id && w.ready)))
             wake()
-          return result
+          return picker && device.role === 'control'
+            ? { ...result, directoryPicker: picker.available }
+            : result
         }
         case 'projectTrees':
           return trees.list(webRequests.projectTrees.parse(body).workspaceId)

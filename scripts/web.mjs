@@ -222,7 +222,11 @@ async function main() {
   )
   console.log('可用命令 pair read | pair control | devices | revoke <id> | quit')
   console.log('AI 工具命令 tools | ' + pathUsage)
-  console.log('允许网页控制端浏览和添加项目，请在此输入 allow <绝对目录>，仅本次启动有效。')
+  console.log(
+    tls
+      ? '为远程控制设备临时开放项目目录，请在此窗口输入 allow <绝对目录>。'
+      : '在网页「项目管理 → 添加项目」选择并授权目录。也可在此窗口输入 allow <绝对目录> 临时授权。',
+  )
   issue('control')
   let stopping = false
   async function stop() {

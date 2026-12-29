@@ -82,6 +82,8 @@ export interface TeskraPaths {
    * only, no I/O. Holds cipher-encrypted secrets only, never plaintext.
    */
   credentials(): string
+  /** Remembered local Web directory grants, scoped to their execution host. */
+  webProjectGrants(): string
   /**
    * <repoRoot>/.teskra/config.json (ADR-0003 repo-local config, TASK-080) —
    * resolution only, no I/O. Uses host path semantics; reading a WSL-side
@@ -213,6 +215,9 @@ export function createTeskraPaths(env: NodeJS.ProcessEnv = process.env): TeskraP
     },
     credentials() {
       return join(home(), 'credentials.json')
+    },
+    webProjectGrants() {
+      return join(home(), 'web-project-grants.json')
     },
     repoConfig(repoRoot: string) {
       return join(repoRoot, TESKRA_DATA_DIR, 'config.json')

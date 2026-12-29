@@ -53,7 +53,8 @@ docs/
    ├─ 0017-web-jobs.md
    ├─ 0018-web-projects.md
    ├─ 0019-web-first-shared-client.md
-   └─ 0020-shared-server-and-client.md
+   ├─ 0020-shared-server-and-client.md
+   └─ 0021-local-web-directory-grants.md
 ```
 
 ## 文档权威性（实现任何功能前必读）

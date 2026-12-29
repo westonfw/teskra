@@ -15,6 +15,7 @@ import { Drawer } from 'antd'
 import type { WebProject, WebProjectCandidate, WebSnapshot } from '@teskra/contracts'
 import { useCallback, useEffect, useState } from 'react'
 import { call, errorMessage, operation } from './client'
+import { ProjectAccess, selectedRoot } from './project-access'
 import { refresh, useDesk } from './store'
 import './projects.css'
 
@@ -76,12 +77,14 @@ export default function Projects({ host, workspaceId, onClose, onSelect }: Props
     control && !host.workspaces.length ? 'projectAdd' : 'projectCatalog',
   )
   const [revision, setRevision] = useState(0)
+  const [grantNotice, setGrantNotice] = useState<{ message: string; path: string | undefined }>()
   const [busy, setBusy] = useState('')
   const [failure, setFailure] = useState('')
   const catalog = useRead(
     useCallback((signal: AbortSignal) => call('projectList', {}, { signal }), [revision, control]),
   )
   function reload() {
+    setGrantNotice(undefined)
     setFailure('')
     setRevision((value) => value + 1)
     refresh()
@@ -124,6 +127,7 @@ export default function Projects({ host, workspaceId, onClose, onSelect }: Props
                   aria-pressed={id === section}
                   onClick={() => {
                     setFailure('')
+                    setGrantNotice(undefined)
                     setSection(id)
                   }}
                 >
@@ -146,7 +150,29 @@ export default function Projects({ host, workspaceId, onClose, onSelect }: Props
         {!catalog.data ? (
           <Pending error={catalog.error} label="正在读取主机项目" />
         ) : section === 'projectAdd' && control ? (
-          <AddProject roots={catalog.data.roots} {...actions} />
+          <>
+            {grantNotice && (
+              <p className="project-access-notice" role="status">
+                {grantNotice.message}
+              </p>
+            )}
+            <ProjectAccess
+              catalog={catalog.data}
+              workspaceId={workspaceId}
+              run={run}
+              changed={(message, path) => {
+                reload()
+                setGrantNotice({ message, path })
+              }}
+            />
+            {catalog.data.roots.length > 0 && (
+              <AddProject
+                roots={catalog.data.roots}
+                initialRoot={selectedRoot(catalog.data, grantNotice?.path)}
+                {...actions}
+              />
+            )}
+          </>
         ) : section === 'projectTrees' ? (
           <Trees
             projects={projects.filter((p) => !p.hidden && !p.unavailable)}
@@ -274,23 +300,6 @@ function Catalog({
   )
 }
 
-function Authorization() {
-  return (
-    <div className="projects-hint projects-stack">
-      <h3>在执行主机上授权目录</h3>
-      <p>
-        在运行 Teskra Web 的控制台中输入 <code>allow &lt;绝对路径&gt;</code>
-        ，然后点击面板右上角的「刷新」。
-      </p>
-      <code>allow D:\Projects</code>
-      <code>allow /home/user/projects</code>
-      <p>
-        也可以启动服务时传入 <code>--root &lt;绝对路径&gt;</code>。请只授权你信任的项目目录。
-      </p>
-    </div>
-  )
-}
-
 function Directory({
   directory,
   navigate,
@@ -329,9 +338,13 @@ const modes = [
 ] as const
 type Mode = (typeof modes)[number][0]
 
-function AddProject({ roots, ...actions }: { roots: string[] } & Actions) {
+function AddProject({
+  roots,
+  initialRoot,
+  ...actions
+}: { roots: string[]; initialRoot: string } & Actions) {
   const [mode, setMode] = useState<Mode>('projectOpen')
-  const [path, setPath] = useState(roots[0] ?? '')
+  const [path, setPath] = useState(initialRoot)
   const [directory, setDirectory] = useState<{ path: string } | null>({ path })
   const [candidates, setCandidates] = useState<WebProjectCandidate[]>()
   function navigate(path: string, browse = true) {
@@ -339,7 +352,6 @@ function AddProject({ roots, ...actions }: { roots: string[] } & Actions) {
     setCandidates(undefined)
     setDirectory(browse ? { path } : null)
   }
-  if (!roots.length) return <Authorization />
   const target = path.trim()
   const { run, onSelect } = actions
   const create = mode === 'projectNew' || mode === 'projectClone'
@@ -444,10 +456,6 @@ function AddProject({ roots, ...actions }: { roots: string[] } & Actions) {
           {candidates && <Candidates items={candidates} {...actions} />}
         </>
       )}
-      <details className="projects-more">
-        <summary>如何授权其他目录？</summary>
-        <Authorization />
-      </details>
     </>
   )
 }

@@ -241,6 +241,15 @@ export function createWebHttp(options: WebOptions) {
     const path = req.url ?? ''
     const peer = req.socket.remoteAddress
     check(!closing && peer && (secure || peer === '127.0.0.1' || peer === '::ffff:127.0.0.1'))
+    // Local mode is an administrative boundary. Never treat forwarded
+    // requests as a local operator, including pairing and path discovery.
+    if (!secure) {
+      const proxied = Object.keys(req.headers).some(
+        (name) =>
+          ['forwarded', 'via', 'x-real-ip'].includes(name) || name.startsWith('x-forwarded-'),
+      )
+      check(!proxied, 403, '远程访问请使用已配置 HTTPS 的服务。')
+    }
     check(req.headersDistinct.host?.length === 1 && req.headers.host === target.host)
     const origin = req.headers.origin
     const site = req.headers['sec-fetch-site']
@@ -268,6 +277,8 @@ export function createWebHttp(options: WebOptions) {
     check(req.headers['x-teskra-version'] === String(WEB_PROTOCOL_VERSION), 426, '协议版本不兼容。')
     const method = methodFor(path)
     if (method !== 'pair') check(current(req), 401)
+    if (method === 'projectGrant' || method === 'projectPickDirectory')
+      check(!secure, 403, '仅限执行主机上的本机控制设备管理目录。')
     const body = await readBody(req, method)
     check(!closing && !res.destroyed)
     if (method === 'pair') {

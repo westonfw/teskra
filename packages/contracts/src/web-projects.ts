@@ -8,6 +8,16 @@ const at = z.strictObject({ path })
 const kind = z.enum(['git', 'folder'])
 export const webProjectRequests = {
   projectList: z.strictObject({}),
+  projectPickDirectory: z.strictObject({}),
+  projectGrant: z.discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('allow'),
+      path,
+      remember: z.boolean(),
+      confirm: z.literal(true),
+    }),
+    z.strictObject({ action: z.literal('revoke'), path, confirm: z.literal(true) }),
+  ]),
   projectBrowse: at,
   projectInspect: at,
   projectScan: at,
@@ -28,6 +38,11 @@ export const webProjectRequests = {
   }),
   projectTrees: z.strictObject(workspace),
   projectArchive: z.strictObject({ ...workspace, worktreeId: id, archived: z.boolean() }),
+}
+export interface WebProjectGrant {
+  path: string
+  remembered: boolean
+  state: 'active' | 'changed' | 'inactive'
 }
 export interface WebProjectDirectory {
   path: string
@@ -62,7 +77,17 @@ interface AddedProject {
   name: string
 }
 export interface WebProjectResponses {
-  projectList: { roots: string[]; projects: WebProject[] }
+  projectList: {
+    roots: string[]
+    projects: WebProject[]
+    // Only a paired control device on the local listener receives these fields.
+    grants?: WebProjectGrant[]
+    grantWarning?: string
+    directoryPicker?: boolean
+    pathStyle?: 'windows' | 'posix'
+  }
+  projectPickDirectory: string | null
+  projectGrant: void
   projectBrowse: WebProjectDirectory
   projectInspect: WebProjectCandidate
   projectScan: WebProjectCandidate[]

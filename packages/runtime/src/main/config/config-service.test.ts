@@ -41,6 +41,7 @@ function stubPaths(): TeskraPaths {
     }),
     config: () => GLOBAL_CONFIG_PATH,
     credentials: () => '/teskra-home/credentials.json',
+    webProjectGrants: () => '/teskra-home/web-project-grants.json',
     repoConfig: (repoRoot) => `${repoRoot}/.teskra/config.json`,
     repoPromptsDir: (repoRoot) => `${repoRoot}/.teskra/prompts`,
     repoWorkflowsDir: (repoRoot) => `${repoRoot}/.teskra/workflows`,

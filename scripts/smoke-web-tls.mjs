@@ -63,6 +63,21 @@ await runWebFixture(
     host.revoke(host.devices()[0].id)
     await done
     assert.equal((await post('state', {})).statusCode, 401)
+    const control = await post('pair', { code: host.pair('control') })
+    assert.equal(control.statusCode, 200)
+    cookie = control.headers['set-cookie'][0].split(';')[0]
+    assert.equal((await post('projectPickDirectory', {})).statusCode, 403)
+    assert.equal(
+      (
+        await post('projectGrant', {
+          action: 'allow',
+          path: '/example',
+          remember: true,
+          confirm: true,
+        })
+      ).statusCode,
+      403,
+    )
     console.log('HTTPS pairing, role, version, origin and SSE revocation passed.')
   },
   true,

@@ -34,6 +34,12 @@ export function launch(onPending: (count: number) => void) {
     'KIMI_CODE_HOME',
     'XDG_CONFIG_HOME',
     'WSL_DISTRO_NAME',
+    // Local host only. Its fixed directory dialog needs the desktop session.
+    'DISPLAY',
+    'WAYLAND_DISPLAY',
+    'XAUTHORITY',
+    'XDG_RUNTIME_DIR',
+    'DBUS_SESSION_BUS_ADDRESS',
   ]) {
     const value = process.env[key]
     if (value) env[key] = value

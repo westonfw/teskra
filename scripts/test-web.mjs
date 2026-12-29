@@ -53,7 +53,15 @@ async function clipProjects(page) {
 async function checkReadProjects(page) {
   await openProjects(page)
   await expect(page.locator('.projects-panel code')).toHaveCount(0)
-  for (const name of ['projectAdd', 'projectHide', 'projectRestore', 'projectRemove']) {
+  for (const name of [
+    'projectAdd',
+    'projectHide',
+    'projectRestore',
+    'projectRemove',
+    'projectGrant',
+    'projectPickDirectory',
+    'projectRevoke',
+  ]) {
     await expect(action(page, name)).toHaveCount(0)
   }
   await action(page, 'projectTrees').click()
@@ -141,6 +149,19 @@ async function checkProjects(page) {
   }
   await action(page, 'projectAdd').click()
   await expect(action(page, 'projectEntry')).toHaveCount(2)
+  const allowed = await action(page, 'projectPath').inputValue()
+  await action(page, 'projectManageGrants').click()
+  await clipProjects(page)
+  await confirm(action(page, 'projectRevoke'), allowed)
+  await expect(action(page, 'projectRoot')).toHaveCount(0)
+  await action(page, 'projectGrantPath').fill(allowed)
+  await expect(action(page, 'projectGrantRemember')).toBeChecked()
+  page.once('dialog', (prompt) => prompt.dismiss())
+  await action(page, 'projectGrant').click()
+  await expect(action(page, 'projectRoot')).toHaveCount(0)
+  await confirm(action(page, 'projectGrant'), allowed)
+  await expect(action(page, 'projectEntry')).toHaveCount(2)
+  await expect(action(page, 'projectRoot')).toHaveValue(allowed)
   await action(page, 'projectBatch').click()
   await action(page, 'projectScan').click()
   await expect(action(page, 'projectPick')).toHaveCount(1, { timeout })

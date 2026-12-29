@@ -9,7 +9,7 @@ import { createWebHttp } from './http'
 const origin = 'http://127.0.0.1:8152'
 const defaults = {
   origin,
-  assets: join(dirname(fileURLToPath(import.meta.url)), '../../renderer'),
+  assets: join(dirname(fileURLToPath(import.meta.url)), '../../../../web'),
   handle: async () => ({}),
   onRevoke: () => {},
 }
@@ -85,6 +85,27 @@ async function fixture() {
 }
 
 describe('Web host boundary', () => {
+  it('blocks directory management for viewers and forwarded connections', async () => {
+    const { send, auth, handle } = await fixture()
+    const control = await auth()
+    const viewer = await auth('read')
+    const grant = { action: 'allow', path: '/example', remember: true, confirm: true }
+    const count = handle.mock.calls.length
+    for (const headers of [
+      { cookie: viewer.cookie },
+      { cookie: control.cookie, forwarded: 'for=other' },
+      { cookie: control.cookie, 'x-forwarded-for': '127.0.0.1' },
+    ]) {
+      expect((await send('/api/projectGrant', grant, headers)).status).toBe(403)
+      expect((await send('/api/projectPickDirectory', {}, headers)).status).toBe(403)
+    }
+    expect(
+      (await send('/api/projectPickDirectory', { path: '/example' }, { cookie: control.cookie }))
+        .status,
+    ).toBe(400)
+    expect(handle.mock.calls.length).toBe(count)
+  })
+
   it('requires a canonical loopback HTTP or TLS origin', () => {
     for (const bad of [
       'http://0.0.0.0:9800',

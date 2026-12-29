@@ -10,12 +10,14 @@ import type {
   Workspace,
 } from '@teskra/contracts'
 import { createWebProjectRepository } from '@teskra/runtime/db/repositories/web-project-repository'
+import type { TeskraPaths } from '@teskra/runtime/paths'
 import type { createNativeController } from '../native/controller'
 import type { RuntimeServices } from '@teskra/runtime/runtime/compose'
 import type { TeskraRuntime } from '@teskra/runtime/runtime/facade'
 import { hostWorkspaceRef } from '@teskra/runtime/workspace/runtime'
 import { requireWeb, unwrap, WebFault } from './common'
-import { createProjectFiles, inspectSelectedGit, projectRoot } from './project-files'
+import { createProjectFiles, inspectSelectedGit } from './project-files'
+import { createProjectGrants } from './project-grants'
 
 type Entry = { workspace: Workspace; project: WebProject; identity: string }
 const changed = '项目目录或信任状态已变化，请在主机核对后重新添加。'
@@ -60,28 +62,34 @@ function inside(root: string, path: string) {
 export async function createWebProjects(
   runtime: TeskraRuntime,
   services: RuntimeServices,
-  options: { workspaces: string[]; projectRoots?: string[]; trust: boolean },
+  options: {
+    workspaces: string[]
+    projectRoots?: string[]
+    trust: boolean
+    paths: TeskraPaths
+    localManagement: boolean
+  },
 ) {
   const repo = createWebProjectRepository(services.db)
   const workspaces = services.repositories.workspaces
   const ref = hostWorkspaceRef()
   const roots: Workspace[] = []
-  const grants: string[] = []
-  const pins = new Map<string, string>()
   const entries = new Map<string, Entry>()
-  const validGrant = (path: string) => pins.has(path) && pins.get(path) === identity(path)
-  const files = createProjectFiles(services, grants, validGrant)
-  async function allow(path: string) {
-    const root = await projectRoot(path)
-    const key = identity(root)
-    requireWeb(key, changed)
-    if (!pins.has(root)) grants.push(root)
-    pins.set(root, key)
-  }
-  for (const path of options.projectRoots ?? []) await allow(path)
   const selected = new Set<string>()
   for (const path of options.workspaces) selected.add(await realpath(resolve(path)))
-  const scoped = !!selected.size || !!grants.length
+  const explicitRoots = options.projectRoots ?? []
+  const access = await createProjectGrants({
+    paths: options.paths,
+    local: options.localManagement,
+    scope: [...selected, ...explicitRoots],
+    identity,
+  })
+  // Remembering a browsing grant must neither hide other registered projects
+  // on normal startup nor widen a deliberately scoped launch.
+  for (const path of explicitRoots) await access.allow(path)
+  const grants = access.roots
+  const files = createProjectFiles(services, grants, access.valid)
+  const scoped = !!selected.size || !!explicitRoots.length
   const local = (w: Workspace) =>
     w.runtime.kind === ref.kind &&
     (!process.env['WSL_DISTRO_NAME'] || w.runtime.distro === ref.distro)
@@ -160,7 +168,7 @@ export async function createWebProjects(
     if (
       !w ||
       !local(w) ||
-      (scoped && !selected.has(w.path) && !grants.some((root) => inside(root, w.path)))
+      (scoped && !selected.has(w.path) && !explicitRoots.some((root) => inside(root, w.path)))
     )
       continue
     const project: WebProject = {
@@ -230,11 +238,19 @@ export async function createWebProjects(
     const projects = [...entries.values()].map(({ project, workspace }) => {
       return currentProject(workspace.id) ? project : { ...project, unavailable: true }
     })
-    return { roots: grants.filter(validGrant), projects }
+    return {
+      roots: grants.filter(access.valid),
+      projects,
+      ...(options.localManagement && {
+        grants: access.list(),
+        ...(access.warning && { grantWarning: access.warning }),
+        pathStyle: ref.kind === 'windows' ? ('windows' as const) : ('posix' as const),
+      }),
+    }
   }
   function ensureAccess(path: string) {
     requireWeb(
-      grants.some((root) => inside(root, path) && validGrant(root)),
+      grants.some((root) => inside(root, path) && access.valid(root)),
       changed,
     )
   }
@@ -297,7 +313,18 @@ export async function createWebProjects(
       publish(entry)
     }
   }
-  return { roots, files, allow, summary, list, add, create, change, valid }
+  return {
+    roots,
+    files,
+    allow: access.allow,
+    grant: access.change,
+    summary,
+    list,
+    add,
+    create,
+    change,
+    valid,
+  }
 }
 
 export function projectTrees(

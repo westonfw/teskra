@@ -56,7 +56,7 @@ it('starts empty, restricts browsing and imports a batch atomically after a cons
   const { host, post, read, snapshot } = await start()
   expect(snapshot.workspaces).toEqual([])
   expect(snapshot.agents.length).toBeGreaterThan(0)
-  expect(await post('projectList', {})).toEqual({ roots: [], projects: [] })
+  expect(await post('projectList', {})).toMatchObject({ roots: [], projects: [], grants: [] })
   await expect(post('projectBrowse', { path: parent })).rejects.toThrow()
   await host.allowRoot(parent)
   const a = join(parent, 'one'),
@@ -105,6 +105,73 @@ it('starts empty, restricts browsing and imports a batch atomically after a cons
   await scoped.post('projectChange', { ...hide, action: 'remove' })
   expect((await stat(a)).isDirectory()).toBe(true)
   expect((await start()).snapshot.workspaces.map((w) => w.name)).toEqual(['two'])
+}, 30000)
+
+it('requires a confirmed controller grant and expires temporary access on restart', async () => {
+  const { parent, start } = await fixture()
+  const { post, read } = await start()
+  const allow = { action: 'allow', path: parent, remember: false, confirm: true } as const
+  await expect(read('projectGrant', allow)).rejects.toThrow(/^403 /)
+  await expect(post('projectGrant', { ...allow, confirm: false } as never)).rejects.toThrow(/^400 /)
+  await expect(post('projectBrowse', { path: parent })).rejects.toThrow()
+  await post('projectGrant', allow)
+  expect(await post('projectList', {})).toMatchObject({
+    roots: [parent],
+    grants: [{ path: parent, remembered: false, state: 'active' }],
+  })
+  await expect(
+    read('projectGrant', { action: 'revoke', path: parent, confirm: true }),
+  ).rejects.toThrow(/^403 /)
+  expect(await read('projectList', {})).not.toHaveProperty('grants')
+  expect((await post('projectBrowse', { path: parent })).path).toBe(parent)
+  const next = await start()
+  expect(await next.post('projectList', {})).toMatchObject({ roots: [], grants: [] })
+  await expect(next.post('projectBrowse', { path: parent })).rejects.toThrow()
+}, 30000)
+
+it('honors explicit scope and revokes remembered browsing without removing registered projects', async () => {
+  const { parent, start } = await fixture()
+  const { post } = await start()
+  await post('projectGrant', { action: 'allow', path: parent, remember: true, confirm: true })
+  const path = join(parent, 'project')
+  await mkdir(path)
+  const [saved] = await post('projectAdd', { paths: [path], trust: true })
+  const scoped = await start([path])
+  expect(await scoped.post('projectList', {})).toMatchObject({
+    roots: [],
+    grants: [{ path: parent, remembered: true, state: 'inactive' }],
+  })
+  await expect(scoped.post('projectBrowse', { path: parent })).rejects.toThrow()
+  const next = await start()
+  expect((await next.post('projectBrowse', { path: parent })).entries).toContainEqual({
+    name: 'project',
+    path,
+  })
+  await next.post('projectGrant', { action: 'revoke', path: parent, confirm: true })
+  await expect(next.post('projectBrowse', { path })).rejects.toThrow()
+  const final = await start()
+  expect(await final.post('projectList', {})).toMatchObject({
+    roots: [],
+    grants: [],
+    projects: [{ id: saved!.id, path }],
+  })
+  expect((await stat(path)).isDirectory()).toBe(true)
+}, 30000)
+
+it('keeps a replaced remembered root inaccessible until explicitly reviewed', async () => {
+  const { parent, start } = await fixture()
+  const { post } = await start()
+  await post('projectGrant', { action: 'allow', path: parent, remember: true, confirm: true })
+  await rename(parent, parent + '-old')
+  await mkdir(parent)
+  const next = await start()
+  expect(await next.post('projectList', {})).toMatchObject({
+    roots: [],
+    grants: [{ path: parent, remembered: true, state: 'changed' }],
+  })
+  await expect(next.post('projectBrowse', { path: parent })).rejects.toThrow()
+  await next.post('projectGrant', { action: 'revoke', path: parent, confirm: true })
+  expect(await next.post('projectList', {})).toMatchObject({ roots: [], grants: [] })
 }, 30000)
 
 it('refuses to follow a replaced project or a replaced browser root', async () => {
