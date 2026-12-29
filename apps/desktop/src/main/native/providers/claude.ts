@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ManagedPipe } from '../../process/managed-pipe'
-import { approve, bounded, deferred, MAX_PENDING, object, openPipe } from './common'
+import {
+  approve,
+  bounded,
+  deferred,
+  MAX_PENDING,
+  object,
+  openPipe,
+  ProviderTurnError,
+} from './common'
+import { ProviderHandshakeError, supportsHandshake } from './compatibility'
 import type { NativeProvider, NativeProviderInput } from './index'
 
 type Outcome = 'completed' | 'interrupted'
@@ -13,6 +22,32 @@ interface ClaudeTurn {
   accept: () => void
   done: ReturnType<typeof deferred<Outcome>>
   signal: AbortController
+}
+
+function failedResult(frame: Record<string, unknown>, sessionId: string, turnId: string) {
+  const subtype = frame['subtype']
+  const knownError =
+    subtype === 'error_during_execution' ||
+    subtype === 'error_max_turns' ||
+    subtype === 'error_max_budget_usd' ||
+    subtype === 'error_max_structured_output_retries'
+  if (
+    frame['session_id'] !== sessionId ||
+    frame['user_message_uuid'] !== turnId ||
+    (frame['is_error'] !== true && !knownError)
+  )
+    return new Error('Claude turn failed')
+  const startup = frame['startup_failure_reason']
+  if (startup === 'gateway_signin_required' || startup === 'org_signin_ended')
+    return new ProviderTurnError('authentication')
+  const reason = frame['terminal_reason']
+  if (
+    subtype === 'error_max_budget_usd' ||
+    reason === 'budget_exhausted' ||
+    reason === 'five_hour_line_reached'
+  )
+    return new ProviderTurnError('limit')
+  return ProviderTurnError.fromHttpStatus(frame['api_error_status'])
 }
 
 export async function openClaude(input: NativeProviderInput): Promise<NativeProvider> {
@@ -69,7 +104,7 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
             options.command !== input.command ||
             !options.args.includes('--input-format')
           )
-            throw new Error('Unsupported Claude invocation')
+            throw new ProviderHandshakeError('Unsupported Claude invocation')
           const env = { ...input.env }
           for (const key of ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_VERSION']) {
             const value = options.env[key]
@@ -111,8 +146,13 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
       },
     }))
     const init = await bounded(q.initializationResult())
-    if (!pipe || closed || init.claude_code_version !== '2.1.358')
-      throw new Error('Unsupported Claude SDK or CLI')
+    if (
+      !pipe ||
+      closed ||
+      init.settings_applied !== true ||
+      !supportsHandshake('claude', init.claude_code_version)
+    )
+      throw new ProviderHandshakeError('Unsupported Claude SDK or CLI')
     const consume = async () => {
       for await (const message of q) {
         if (closed) break
@@ -146,7 +186,9 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
             }
           }
         } else if (message.type === 'assistant') {
-          if (!turn.streaming) {
+          // An SDK error frame may include raw diagnostics in its text blocks.
+          // Only the bound terminal result can establish a failed turn.
+          if (!turn.streaming && !message.error) {
             const content = object(message.message)['content']
             if (Array.isArray(content))
               for (const block of content) {
@@ -165,7 +207,7 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
           )
             turn.done.resolve('interrupted')
           else if (message.is_error || message.subtype !== 'success')
-            turn.done.reject(new Error('Claude turn failed'))
+            turn.done.reject(failedResult(frame, sessionId, turn.id))
           else turn.done.resolve('completed')
         }
       }
@@ -216,7 +258,7 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
           await bounded(Promise.race([accepted.promise, done.promise]))
           return await done.promise
         } catch (error) {
-          await close(true)
+          await close(!(error instanceof ProviderTurnError))
           throw error
         }
       },
@@ -232,8 +274,9 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
       },
       close: () => close(),
     }
-  } catch {
+  } catch (error) {
     await close()
-    throw new Error('Claude session unavailable')
+    if (error instanceof ProviderHandshakeError) throw error
+    throw new Error('Claude session unavailable', { cause: error })
   }
 }

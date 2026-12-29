@@ -1,12 +1,50 @@
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { resolveRuntimePath } from '../../workspace/runtime'
-import { approve, bounded, deferred, MAX_PENDING, object, openPipe } from './common'
+import {
+  approve,
+  bounded,
+  deferred,
+  MAX_PENDING,
+  object,
+  openPipe,
+  ProviderTurnError,
+} from './common'
+import { ProviderHandshakeError, supportsHandshake } from './compatibility'
 import type { NativeProvider, NativeProviderInput } from './index'
 
 type RpcId = string | number
 type JsonObject = Record<string, unknown>
 type Outcome = 'completed' | 'interrupted'
+
+function failedTurn(error: unknown) {
+  const info = error && typeof error === 'object' ? object(error)['codexErrorInfo'] : undefined
+  switch (info) {
+    case 'unauthorized':
+      return new ProviderTurnError('authentication')
+    case 'sessionBudgetExceeded':
+    case 'usageLimitExceeded':
+    case 'apiKeySpendLimitExceeded':
+    case 'projectSpendLimitExceeded':
+    case 'organizationSpendLimitExceeded':
+    case 'gatewaySpendLimitExceeded':
+    case 'rateLimitExceeded':
+      return new ProviderTurnError('limit')
+  }
+  if (info && typeof info === 'object') {
+    for (const key of [
+      'httpConnectionFailed',
+      'responseStreamConnectionFailed',
+      'responseStreamDisconnected',
+      'responseTooManyFailedAttempts',
+    ]) {
+      const detail = object(info)[key]
+      if (detail && typeof detail === 'object')
+        return ProviderTurnError.fromHttpStatus(object(detail)['httpStatusCode'])
+    }
+  }
+  return new ProviderTurnError()
+}
 
 function isId(id: unknown): id is RpcId {
   return (
@@ -155,6 +193,7 @@ export async function openCodex(input: NativeProviderInput): Promise<NativeProvi
       active = undefined
       cancelRequests()
       if (status === 'completed' || status === 'interrupted') current.done.resolve(status)
+      else if (status === 'failed') current.done.reject(failedTurn(turn['error']))
       else current.done.reject(new Error('Codex turn failed'))
       return
     }
@@ -180,14 +219,13 @@ export async function openCodex(input: NativeProviderInput): Promise<NativeProvi
     const init = await call('initialize', { clientInfo: { name: 'teskra', version: '0.1.0' } })
     const home = input.env['CODEX_HOME']
     if (
-      typeof init['userAgent'] !== 'string' ||
-      !/^teskra\/0\.180\.0\s/.test(init['userAgent']) ||
+      !supportsHandshake('codex', init['userAgent']) ||
       (home &&
         (typeof init['codexHome'] !== 'string' ||
           resolveRuntimePath(input.runtime, init['codexHome']) !==
             resolveRuntimePath(input.runtime, home)))
     )
-      throw new Error('Unsupported Codex protocol or CLI home')
+      throw new ProviderHandshakeError('Unsupported Codex protocol or CLI home')
     send({ method: 'initialized' })
     const resume = input.providerSessionId
     const started = await call(resume ? 'thread/resume' : 'thread/start', {
@@ -213,7 +251,7 @@ export async function openCodex(input: NativeProviderInput): Promise<NativeProvi
       resolveRuntimePath(input.runtime, started['cwd']) !==
         resolveRuntimePath(input.runtime, input.cwd)
     )
-      throw new Error('Codex thread did not match session policy')
+      throw new ProviderHandshakeError('Codex thread did not match session policy')
     threadId = id
     return {
       providerSessionId: id,
@@ -253,7 +291,7 @@ export async function openCodex(input: NativeProviderInput): Promise<NativeProvi
           for (const frame of active.early.splice(0)) receive(frame)
           return await done.promise
         } catch (error) {
-          await close(true)
+          await close(!(error instanceof ProviderTurnError))
           throw error
         }
       },

@@ -5,7 +5,8 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { createEventBus } from '../../events/event-bus'
 import { createProcessManager } from '../../process/process-manager'
 import { createWorkspaceRuntime } from '../../workspace/runtime'
-import { approve, deferred } from './common'
+import { approve, deferred, ProviderTurnError } from './common'
+import { checkCliVersion, ProviderHandshakeError } from './compatibility'
 import { openNativeProvider, type NativeProviderInput } from './index'
 
 // Deterministic test CLIs. No model, authentication or external process outside ProcessManager.
@@ -20,10 +21,10 @@ require('node:readline').createInterface({input:source}).on('line',line=>{
  const reply=result=>emit({id,result})
  switch(method){
  case 'initialize':
-   return reply({userAgent:'teskra/0.180.0 (fixture)',codexHome:process.env.CODEX_HOME})
+   return reply({userAgent:'teskra/'+(process.env.FIXTURE_VERSION||'0.180.0')+' (fixture)',codexHome:process.env.CODEX_HOME})
  case 'thread/resume':
  case 'thread/start':
-   return reply({thread:{id:threadId,status:{type:'idle'}},cwd:params.cwd,sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:params.approvalPolicy,approvalsReviewer:params.approvalsReviewer})
+   return reply({thread:{id:threadId,status:{type:'idle'}},cwd:params.cwd,sandbox:{type:'readOnly',networkAccess:!!process.env.FIXTURE_BAD_POLICY},approvalPolicy:params.approvalPolicy,approvalsReviewer:params.approvalsReviewer})
  case 'turn/start':
    turnId='turn'+(++n)
    reply({turn:{id:turnId,status:'inProgress'}})
@@ -31,6 +32,8 @@ require('node:readline').createInterface({input:source}).on('line',line=>{
    event('item/agentMessage/delta',{delta:'ok'})
    const text=params.input[0].text
    if(text==='exit')process.exit(1)
+   if(process.env.FIXTURE_FAILURE)
+     return event('turn/completed',{turn:{id:turnId,...JSON.parse(process.env.FIXTURE_FAILURE)}})
    if(text==='wait'){
      setTimeout(()=>{started=true;event('turn/started',{turn:{id:turnId}})},60)
      return
@@ -60,12 +63,20 @@ const result=terminal_reason=>emit({type:'result',session_id,subtype:'success',i
 require('node:readline').createInterface({input:source}).on('line',line=>{
  const m=JSON.parse(line)
  if(m.type==='control_request'){
-   emit({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{claude_code_version:'2.1.358',settings_applied:!!m.request.settings,commands:[],models:[],still_queued:[]}}})
+   emit({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{claude_code_version:process.env.FIXTURE_VERSION||'2.1.358',settings_applied:!!m.request.settings&&!process.env.FIXTURE_BAD_POLICY,commands:[],models:[],still_queued:[]}}})
    if(m.request.subtype==='interrupt')result('aborted_streaming')
  }
  if(m.type==='user'){
    uuid=m.uuid;session_id=m.session_id
    emit({type:'command_lifecycle',command_uuid:uuid,state:'started',session_id})
+   if(process.env.FIXTURE_FAILURE){
+     emit({type:'assistant',session_id,user_message_uuid:uuid,error:'unknown',message:{role:'assistant',content:[{type:'text',text:'private'}]}})
+     return emit({type:'result',session_id,user_message_uuid:uuid,...JSON.parse(process.env.FIXTURE_FAILURE)})
+   }
+   if(m.message.content==='plain'){
+     emit({type:'assistant',session_id,user_message_uuid:uuid,message:{role:'assistant',content:[{type:'text',text:'authentication_failed'}]}})
+     return result('completed')
+   }
    emit({type:'stream_event',session_id,event:{type:'content_block_delta',delta:{type:'text_delta',text:'hello'}}})
    emit({type:'assistant',session_id,message:{role:'assistant',content:[{type:'text',text:'hello'}]}})
    if(m.message.content==='wait')return
@@ -116,7 +127,59 @@ function setup(protocol: NativeProviderInput['protocol']) {
   } satisfies NativeProviderInput
 }
 
+describe('native CLI discovery', () => {
+  it.each([
+    ['codex', 'codex-cli 0.179.999', '0.179.999', false],
+    ['codex', 'codex-cli 0.180.0', '0.180.0', true],
+    ['codex', 'codex-cli 0.180.21', '0.180.21', true],
+    ['codex', 'codex-cli 0.181.0', '0.181.0', true],
+    ['codex', 'codex-cli 1.0.0', '1.0.0', false],
+    ['claude', '2.1.357 (Claude Code)', '2.1.357', false],
+    ['claude', '2.1.358 (Claude Code)', '2.1.358', true],
+    ['claude', '2.1.401 (Claude Code)', '2.1.401', true],
+    ['claude', '2.10.0 (Claude Code)', '2.10.0', true],
+    ['claude', '3.1.358 (Claude Code)', '3.1.358', false],
+  ] as const)('checks %s version %s', (protocol, output, version, compatible) => {
+    expect(checkCliVersion(protocol, output)).toEqual({
+      minimum: protocol === 'codex' ? '0.180.0' : '2.1.358',
+      version,
+      compatible,
+    })
+  })
+  it.each([
+    ['codex', 'codex-cli 0.181.0-beta.1'],
+    ['codex', 'codex-cli 00.180.0'],
+    ['codex', 'codex-cli 0.180.0 /private/path'],
+    ['claude', undefined],
+    ['claude', '2.1.359-beta (Claude Code)'],
+    ['claude', '2.1.359 (Other)'],
+    ['claude', '2.1.359 (Claude Code)\nsecret'],
+  ] as const)('rejects malformed %s output without reflecting it', (protocol, output) => {
+    expect(checkCliVersion(protocol, output)).toEqual({
+      minimum: protocol === 'codex' ? '0.180.0' : '2.1.358',
+      compatible: false,
+    })
+  })
+})
+
 describe.each(['codex', 'claude'] as const)('%s session over a ProcessManager pipe', (protocol) => {
+  it('allows a newer stable child only when it confirms the session policy', async () => {
+    const input = setup(protocol)
+    const env = { ...input.env, FIXTURE_VERSION: protocol === 'codex' ? '0.181.0' : '2.2.0' }
+    const provider = await openNativeProvider({ ...input, env })
+    await expect(provider.run('next', vi.fn())).resolves.toBe('completed')
+    await provider.close()
+    await expect(
+      openNativeProvider({ ...input, env: { ...env, FIXTURE_BAD_POLICY: '1' } }),
+    ).rejects.toThrow()
+    expect(input.processes.list()).toEqual([])
+  })
+  it('checks the actual protocol version even after discovery', async () => {
+    const input = setup(protocol)
+    const env = { ...input.env, FIXTURE_VERSION: protocol === 'codex' ? '1.0.0' : '2.1.359-beta' }
+    await expect(openNativeProvider({ ...input, env })).rejects.toThrow(ProviderHandshakeError)
+    expect(input.processes.list()).toEqual([])
+  })
   it('reuses a single child, binds approvals, filters stale or duplicate output and separates interrupts from completion', async () => {
     const input = setup(protocol)
     const provider = await openNativeProvider(input)
@@ -144,10 +207,76 @@ describe.each(['codex', 'claude'] as const)('%s session over a ProcessManager pi
   })
 })
 
+it.each([
+  [
+    'codex',
+    { status: 'failed', error: { codexErrorInfo: 'unauthorized', message: 'private' } },
+    'authentication',
+  ],
+  ['codex', { status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded' } }, 'limit'],
+  [
+    'codex',
+    {
+      status: 'failed',
+      error: { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } } },
+    },
+    'limit',
+  ],
+  ['codex', { status: 'failed', error: { message: 'unauthorized private' } }, 'other'],
+  [
+    'claude',
+    { subtype: 'success', is_error: true, api_error_status: 401, result: 'private' },
+    'authentication',
+  ],
+  ['claude', { subtype: 'error_max_budget_usd', is_error: false }, 'limit'],
+  [
+    'claude',
+    { subtype: 'error_during_execution', is_error: true, errors: ['unauthorized private'] },
+    'other',
+  ],
+] as const)(
+  'diagnoses a confirmed %s failure without forwarding raw errors',
+  async (protocol, failure, reason) => {
+    const input = setup(protocol)
+    const env = { ...input.env, FIXTURE_FAILURE: JSON.stringify(failure) }
+    const provider = await openNativeProvider({ ...input, env })
+    const error = await provider.run('test', vi.fn()).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ProviderTurnError)
+    expect(error).toMatchObject({ reason, message: new ProviderTurnError(reason).message })
+    expect(error).not.toHaveProperty('cause')
+    if (protocol === 'claude') expect(input.onDelta).not.toHaveBeenCalled()
+    expect(input.onDisconnect).not.toHaveBeenCalled()
+    expect(input.processes.list()).toEqual([])
+  },
+)
+
+it.each([
+  ['codex', { status: 'unknown', error: { codexErrorInfo: 'unauthorized' } }],
+  ['claude', { subtype: 'error_during_execution', is_error: true, user_message_uuid: null }],
+  ['claude', { subtype: 'unknown', is_error: false }],
+] as const)(
+  'keeps an ambiguous %s result separate from confirmed failures',
+  async (protocol, failure) => {
+    const input = setup(protocol)
+    const env = { ...input.env, FIXTURE_FAILURE: JSON.stringify(failure) }
+    const provider = await openNativeProvider({ ...input, env })
+    await expect(provider.run('test', vi.fn())).rejects.not.toBeInstanceOf(ProviderTurnError)
+    expect(input.onDisconnect).toHaveBeenCalledTimes(1)
+  },
+)
+
+it('keeps normal Claude text even when it looks like an SDK error', async () => {
+  const input = setup('claude')
+  const provider = await openNativeProvider(input)
+  await expect(provider.run('plain', vi.fn())).resolves.toBe('completed')
+  expect(input.onDelta.mock.calls).toEqual([['authentication_failed']])
+  await provider.close()
+})
+
 it('rejects a lost turn and never retries it on another process', async () => {
   const input = setup('codex')
   const provider = await openNativeProvider(input)
-  await expect(provider.run('exit', vi.fn())).rejects.toThrow()
+  await expect(provider.run('exit', vi.fn())).rejects.not.toBeInstanceOf(ProviderTurnError)
   await expect(provider.run('again', vi.fn())).rejects.toThrow()
   expect(input.onDisconnect).toHaveBeenCalledTimes(1)
   expect(input.onPid).toHaveBeenCalledTimes(1)

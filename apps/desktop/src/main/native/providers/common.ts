@@ -7,6 +7,26 @@ export const MAX_PENDING = 16
 const CONTROL_TIMEOUT_MS = 20_000
 const APPROVAL_TIMEOUT_MS = 120_000
 
+const turnFailureMessages = {
+  authentication: '本轮失败，AI 工具认证未通过。请在执行主机检查登录状态和账号配置。',
+  limit: '本轮失败，已达到用量、预算或请求频率限制。请检查额度或稍后重试。',
+  other: 'AI 工具已确认本轮失败。请检查执行记录和工作树中的改动。',
+}
+
+/** Only for a terminal error bound to this turn. Never attach provider text. */
+export class ProviderTurnError extends Error {
+  constructor(readonly reason: keyof typeof turnFailureMessages = 'other') {
+    super(turnFailureMessages[reason])
+    this.name = 'ProviderTurnError'
+  }
+
+  static fromHttpStatus(status: unknown) {
+    if (status === 401) return new ProviderTurnError('authentication')
+    if (status === 429) return new ProviderTurnError('limit')
+    return new ProviderTurnError()
+  }
+}
+
 export function openPipe(
   input: NativeProviderInput,
   args: readonly string[],
