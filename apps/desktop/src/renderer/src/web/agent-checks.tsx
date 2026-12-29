@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { call, errorMessage } from './client'
 import { refresh } from './store'
 
-function describe(check: WebAgentCheck) {
+export function describe(check: WebAgentCheck) {
   switch (check.status) {
     case 'ready':
       return '已检测到，可新建对话'
@@ -55,11 +55,12 @@ export function AgentChecks({
     <div className="agent-checks">
       <div>
         <button aria-expanded={open} onClick={() => setOpen(!open)}>
-          {host.agents.length ? 'AI 工具检测' : '暂无可用的对话工具'} · {open ? '收起' : '查看详情'}
+          {host.agents.length ? '工具安装情况' : '暂无可用的对话工具'} ·{' '}
+          {open ? '收起' : '查看详情'}
         </button>
         <button data-action="detect" disabled={!enabled || pending} onClick={() => void detect()}>
           <ReloadOutlined spin={pending} />
-          {pending ? '检测中…' : '重新检测'}
+          {pending ? '检测中…' : '重新查找工具'}
         </button>
       </div>
       {open && (
@@ -77,8 +78,8 @@ export function AgentChecks({
             </div>
           ))}
           <p>
-            这里只检测执行主机上的命令行工具，桌面聊天应用暂未接入。登录状态会在发送时验证。 修改
-            PATH 后请重启服务，也可通过启动参数 <code>--agent-path</code> 指定 CLI 路径。
+            这里只检测执行主机上的命令行工具。修改 PATH 后请重启服务，或在「管理 AI
+            工具」查看路径配置方法。
           </p>
         </div>
       )}

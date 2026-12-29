@@ -17,7 +17,11 @@ const testProvider = {
     name: 'Test Agent',
     canSteer: true,
   },
+  async probe() {
+    return { login: 'authenticated', models: [{ id: 'test-model', name: 'Test Model' }] }
+  },
   async open(input) {
+    assert.equal(input.model, 'test-model')
     checkout = input.cwd
     const providerSessionId = input.providerSessionId ?? randomUUID()
     ids.add(providerSessionId)
@@ -87,6 +91,20 @@ await runWebFixture(testProvider, async ({ host, origin, start }) => {
   }
   const snapshot = await post('pair', { code: host.pair('control') })
   const [s] = snapshot.sessions
+  assert.equal(snapshot.defaultAgent, 'fake')
+  assert.equal(s.model, 'test-model')
+  const selection = { workspaceId: s.workspaceId, agentType: s.agentType }
+  await assert.rejects(
+    post('create', {
+      ...selection,
+      title: 'unsupported',
+      operationId: randomUUID(),
+      model: 'unlisted-model',
+    }),
+  )
+  await assert.rejects(post('inspectAgent', { ...selection, accountProfileId: 'not-ours' }))
+  await assert.rejects(post('setDefaultAgent', { agentType: 'unregistered' }))
+  assert.equal((await post('state', {})).sessions.length, 1)
   assert.ok(!s.providerSessionId)
   const common = { sessionId: s.id, epoch: s.epoch }
   const waitFor = async (status) => {

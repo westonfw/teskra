@@ -20,7 +20,14 @@ npm run web -- --workspace "/path/to/repo" --trust
 
 使用 nvm 时，首次在项目目录运行 `nvm install 22`，之后每个新终端先运行 `nvm use`。完成构建后可运行 `node scripts/check-web-provider.mjs codex --list` 在临时仓库检测所有工具，不会向模型发送消息。该检查使用独立数据目录。实际主机中配置的可执行文件覆盖路径以网页检测结果为准。
 
-在「新建隔离会话」展开「AI 工具检测」。控制设备可点击「重新检测」跳过缓存。主机根据 AgentRegistry 的声明逐项检测，不执行由浏览器指定的命令。
+通过侧栏「AI 工具设置」或新会话中的「管理 AI 工具」查看执行主机的工具。主机根据 AgentRegistry 逐项检测。控制设备可进行以下操作。
+
+- 「重新检测」刷新所有注册工具的安装状态和版本。新会话的工具下拉列表保留不可用项和原因。
+- 「检查连接」在临时空目录中与所选工具握手，读取登录信号和账号可用的模型。不会发送消息、授权工具或创建会话。自动检测可复用一分钟内的结果，手动检查会刷新。登录状态未知时请在主机核对。未返回模型列表时保留工具默认模型。
+- 「设为默认」写入执行主机的全局工具设置。已有会话和正在编写的消息保留原来的工具选择。
+- 「真实对话测试」确认后新建隔离会话，要求工具只回复 OK。会消耗所选账号的模型额度。请在会话中核对结果。
+
+在正在运行 Web 宿主的控制台中输入 `tools` 查看工具 ID 和状态。输入 `path codex /绝对路径/codex` 可持久化该主机的可执行文件路径，`path codex --clear` 可恢复自动查找。路径含空格时可加引号。只能在主机控制台设置，网页将自动刷新。启动参数 `--agent-path` 优先，需去掉对应参数并重启服务后才能修改。
 
 列表中的 Codex CLI 和 Claude Code CLI 分别来自执行主机的 `codex` 和 `claude` 命令。Claude Desktop 和 ChatGPT Desktop 暂未接入。查找顺序为本次启动的 `--agent-path`、桌面配置的可执行文件覆盖路径、服务进程的 PATH、主机用户的 `~/.local/bin`。最后一项只在本机运行时生效。显式覆盖路径失效时请先修正配置，避免误用另一个工具。
 
@@ -46,7 +53,9 @@ npm run web -- --workspace "/path/to/repo" --trust --agent-path "codex=/absolute
 
 ## 使用方式
 
-- 选择仓库，新建隔离会话。首条消息会进入独立工作树。Enter 排队，Shift + Enter 换行，支持插话时按 Ctrl + Enter 或 ⌘ + Enter。Codex 只向当前轮次插话。Claude 支持排队。主动中断将暂停队列。
+- 选择仓库，点击「新建会话」，选择工具、执行账号和模型。默认使用主机上与此工具兼容的默认账号档案，没有默认档案时使用主机 CLI 账号。切换账号会更新可选模型。首条消息会创建独立工作树，无需先创建任务或工作流。
+- 会话标题下显示绑定的工具、账号和模型。指定模型后无法在同一会话中替换。旧会话和未指定模型的新会话沿用工具默认行为。数据库首次升级至 023 后，使用同一数据目录的桌面端也需要更新。
+- Enter 排队，Shift + Enter 换行，支持插话时按 Ctrl + Enter 或 ⌘ + Enter。Codex 只向当前轮次插话。Claude 支持排队。主动中断将暂停队列。侧栏「高级功能」可打开收件箱、文件、变更和终端。工作流、记忆及任务验收设置仍在桌面端。
 - 审批按会话、轮次、请求和宿主代次绑定，60 秒无人回答时拒绝。只允许本次。提供方未返回独立送达证据时，界面会注明未确认。工具审批无法拦截所有操作。
 - 关闭标签页后 Agent 可继续运行。页面刷新或换设备后按序号补读。每个会话最多保留最近 1,024 个事件，超出部分显示截断提示。排队上限 64 条且总计不超过 512 KiB。崩溃后未确认的执行不会重发。请先核对文件和记录，再恢复尚未发送的队列。
 - 每轮结束释放执行额度，保留提供方会话和工作树。继续前核对主机、账号 Home、进程、工作树归属、分支、HEAD 及脏文件。进程尚存时保留额度，无法确认退出时不会冒险向复用的 PID 发信号。工作树在休眠期间变化时先暂停。超大工作树可能超过检查上限，未跟踪文件最多 4,096 个、合计 32 MiB。
@@ -66,6 +75,19 @@ npm run web -- --workspace /srv/repo --origin https://work.example.org:7443 --bi
 浏览器通过同源 JSON 请求提交操作，SSE 只通知刷新。设备使用 HttpOnly、SameSite=Strict Cookie，HTTPS 额外使用 Secure 和 __Host- 前缀。主机校验 Host、Origin、方法、协议版本、请求大小和资源归属。版本不兼容返回 HTTP 426。Node 宿主不提供桌面凭据库。原生管道只传递受限环境和当前档案的 CLI Home。请参阅[安全模型](security-model.md)。
 
 ## 验证记录
+
+### 2026-12-29 会话与工具设置
+
+Linux、Node 22.24.0 和 Chrome 下，在临时 Git 仓库中完成以下验证。
+
+- Codex CLI 与 Claude Code CLI 使用已登录账号进行无提示检查，分别返回 9 和 14 个模型。数量取决于账号和 CLI。另用空配置目录验证未登录状态。
+- 两个工具均通过指定模型的两轮对话、恢复、跨账号目录拒绝及浏览器选模测试。在设置面板确认真实测试后，隔离会话收到 OK，刷新仍保留所选模型。
+- 使用隔离目录和精简 PATH 验证主机识别。控制台指定 Codex 路径后状态从未检测到变为可用，清除后恢复自动查找。使用模拟账号验证跨账号模型拒绝和重试的幂等性。
+- Chrome 桌面与 375 像素宽的视口通过空列表恢复、默认工具保存、登录状态刷新、草稿保留、只读权限及会话恢复回归。HTTPS 使用本机回环地址。未验证 Windows 11、WSL2 或实体手机。
+- Vitest 通过 238 个文件、2,842 项用例，另有 3 项默认跳过。两项真实账号登录探测独立运行通过。
+- Web 和桌面构建、类型检查、Lint、格式与 Electron 安全基线通过。Wayland 下前两项桌面测试在点击工作区菜单时超时，切换至 X11 软件渲染后全套 27 项通过。
+
+### 2026-12-28 原生对话与工具检测
 
 2026-12-28 在 Linux、Node 22.24.0 上使用临时仓库和获授权的主机 CLI 账号实测。模型只收到合成提示。两轮测试先发送随机短码，休眠后重新打开同一提供方会话，在第二轮不提供原码的情况下要求复述。两端均通过，换到另一 CLI Home 时均在入队前拒绝。限额检查只查询现有配额窗口，未主动耗尽账号或制造真实 429。
 
@@ -96,14 +118,21 @@ npm run test:web:tls
 
 前者要求 Playwright Chromium，已安装 Chrome 时可设置 `TESKRA_WEB_BROWSER=chrome`。后者要求 OpenSSL 和已构建的 Web 产物。两者均不请求模型。
 
-以下命令需要执行主机的真实 CLI 登录。`--live`、`--browser` 和 `--controls` 会消耗模型额度。`--browser` 通过浏览器配对、检测、选择工具并核对一轮回复。`--controls` 对临时仓库请求写入并拒绝，随后验证中断。只在获得授权时运行。
+以下命令使用执行主机的真实 CLI。只有 `--inspect` 及登录、额度探针不发送模型消息。`--live-model` 选取 CLI 返回的首个模型并核对两轮回复，`--browser-model` 在浏览器中选模并核对回复与会话绑定。`--controls` 对临时仓库请求写入并拒绝，随后验证中断。真实对话消耗额度，只在获得授权时运行。
 
 ```bash
+node scripts/check-web-provider.mjs codex --inspect
+node scripts/check-web-provider.mjs claude --inspect
+node scripts/check-web-provider.mjs codex --live-model
+node scripts/check-web-provider.mjs claude --live-model
+node scripts/check-web-provider.mjs codex --browser-model
+node scripts/check-web-provider.mjs claude --browser-model
 node scripts/check-web-provider.mjs codex --live
 node scripts/check-web-provider.mjs claude --live
 node scripts/check-web-provider.mjs codex --browser
 node scripts/check-web-provider.mjs claude --browser
 node scripts/check-web-provider.mjs codex --controls
 node scripts/check-web-provider.mjs claude --controls
+TESKRA_LIVE_PROVIDER_TEST=1 npm run test:unit -- apps/desktop/src/main/native/providers/providers.test.ts
 TESKRA_LIVE_QUOTA_TEST=1 npm run test:unit -- apps/desktop/src/main/native/providers/providers.test.ts
 ```

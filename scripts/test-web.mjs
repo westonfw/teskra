@@ -71,6 +71,53 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
     await expect(action(first, 'create')).toBeEnabled()
     await expect(message(first)).toHaveValue('审批后检查文档')
     await first.locator('.selectors select').first().selectOption({ label: 'Test Agent' })
+    await first.getByLabel('模型', { exact: true }).selectOption('test-model')
+    await action(first, 'manageTools').click()
+    const dialog = first.getByRole('dialog')
+    await visible(dialog.getByText('Test Agent CLI', { exact: true }))
+    await dialog.locator('summary').click()
+    await visible(dialog.getByText('path fake --clear', { exact: true }))
+    await action(first, 'defaultAgent').click()
+    await visible(dialog.getByText('取消默认', { exact: true }))
+    await action(first, 'scanTools').click()
+    await dialog.locator('[data-action="inspect"]').click()
+    await visible(dialog.getByText(/已登录.*1 个模型/))
+    await first.setViewportSize({ width: 375, height: 812 })
+    await clip(first)
+    await expect.poll(async () => (await dialog.boundingBox())?.width).toBeLessThanOrEqual(375)
+    first.once('dialog', (prompt) => prompt.dismiss())
+    await action(first, 'testAgent').click()
+    await first.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(first.getByLabel('模型', { exact: true })).toHaveValue('test-model')
+    await expect(message(first)).toHaveValue('审批后检查文档')
+    await clip(first)
+    await first.setViewportSize({ width: 1360, height: 850 })
+    // A CLI login completed while settings is open must unblock the composer
+    // without a second manual refresh or losing the selected model.
+    await expect(action(first, 'create')).toBeEnabled()
+    let signedIn = false
+    await first.route('**/api/inspectAgent', async (route) => {
+      if (signedIn) return route.continue()
+      const response = await route.fetch()
+      const json = await response.json()
+      json.data.login = 'unauthenticated'
+      json.data.models = []
+      await route.fulfill({ response, json })
+    })
+    await action(first, 'inspect').click()
+    await visible(first.getByText(/未登录，请在执行主机登录/))
+    await expect(action(first, 'create')).toBeDisabled()
+    await action(first, 'manageTools').click()
+    await visible(dialog.getByText(/未登录，请在执行主机登录/))
+    signedIn = true
+    await dialog.locator('[data-action="inspect"]').click()
+    await visible(dialog.getByText(/已登录.*1 个模型/))
+    await first.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(action(first, 'create')).toBeEnabled()
+    await expect(first.getByLabel('模型', { exact: true })).toHaveValue('test-model')
+    await expect(message(first)).toHaveValue('审批后检查文档')
     await action(first, 'create').click()
     await visible(action(first, 'allow'))
     await message(first).fill('核对登录流程')
@@ -88,7 +135,16 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
     const readerCode = await pair('read')
     await authorize(reader, url, readerCode)
     await visible(reader.locator('div.approval'))
-    for (const write of ['allow', 'deny', 'send', 'new', 'interrupt', 'detect'])
+    for (const write of [
+      'allow',
+      'deny',
+      'send',
+      'new',
+      'interrupt',
+      'detect',
+      'settings',
+      'testAgent',
+    ])
       await expect(action(reader, write)).toHaveCount(0)
     await clip(reader)
     await revoke(readerCode)
@@ -149,6 +205,7 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
     const restored = await controller.newPage()
     await authorize(restored, url, newCode)
     await visible(restored.locator('[data-kind="completed"]').nth(2))
+    await expect(restored.getByTestId('binding')).toContainText('test-model')
     assert.deepEqual(
       await restored
         .locator('.transcript [data-seq]')

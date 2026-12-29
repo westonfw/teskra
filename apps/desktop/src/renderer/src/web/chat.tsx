@@ -8,6 +8,7 @@ import {
   LockOutlined,
   PlayCircleOutlined,
   RobotOutlined,
+  SettingOutlined,
   SafetyCertificateOutlined,
   StopOutlined,
   ThunderboltOutlined,
@@ -17,6 +18,8 @@ import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from '
 import { errorMessage, operation, type RequestOf } from './client'
 import { choose, refresh, useDesk, type Conversation } from './store'
 import { AgentChecks } from './agent-checks'
+import { AccountAndModel, Connection, useToolPicker, type ToolChoice } from './tool-picker'
+import { toolLabel } from './tools-panel'
 
 interface ChatProps {
   host: WebSnapshot
@@ -29,37 +32,34 @@ function submitKey(e: KeyboardEvent<HTMLTextAreaElement>, submit: () => void) {
   if (!e.repeat) submit()
 }
 
-export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspaceId: string }) {
-  const [agent, setAgent] = useState(host.agents[0]?.agentType ?? '')
-  // A first successful scan enables the empty form. Never silently send a
-  // draft for an unavailable tool to a different provider after a rescan.
-  useLayoutEffect(() => {
-    if (!agent && host.agents[0]) setAgent(host.agents[0].agentType)
-  }, [agent, host.agents])
-  const unavailable = !host.agents.some((a) => a.agentType === agent)
-  const [account, setAccount] = useState('')
+export function NewSession({
+  host,
+  enabled,
+  workspaceId,
+  manage,
+}: ChatProps & { workspaceId: string; manage: (choice: ToolChoice) => void }) {
   const [text, setText] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [submit] = useState(operation)
-  const profiles = host.profiles.filter((p) => p.agentType === agent)
-  const valid =
-    enabled &&
-    !pending &&
-    text.trim() &&
-    !unavailable &&
-    (!account || profiles.some((p) => p.id === account))
-
+  const preferred = host.defaultAgent ?? host.agents[0]?.agentType ?? ''
+  const [agent, setAgent] = useState(preferred)
+  const [manual, setManual] = useState(false)
+  const picker = useToolPicker(host, workspaceId, agent, enabled)
+  const valid = enabled && !pending && !!text.trim() && picker.usable
+  const untouched = !text && !manual && !picker.account && !picker.model && !pending
+  // A changed host default must never redirect an existing draft.
+  useLayoutEffect(() => {
+    if (!agent || untouched) setAgent(preferred)
+  }, [agent, preferred, untouched])
   async function start() {
     if (!valid) return
     setPending(true)
     setError('')
     try {
       const created = await submit('create', {
-        workspaceId,
-        agentType: agent,
+        ...picker.request,
         title: text.trim(),
-        ...(account ? { accountProfileId: account } : {}),
       })
       const state = useDesk.getState()
       if (state.workspaceId === workspaceId && !state.sessionId) choose(workspaceId, created.id)
@@ -74,69 +74,67 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
   return (
     <div className="start">
       <section>
-        <div className="key">
-          <BranchesOutlined />
+        <div className="session-heading">
+          <div className="key">
+            <BranchesOutlined />
+          </div>
+          <button
+            onClick={() => manage(picker.request)}
+            data-action="manageTools"
+            disabled={pending}
+          >
+            <SettingOutlined />
+            管理 AI 工具
+          </button>
         </div>
-        <h2>从独立工作树开始</h2>
-        <p>选择主机上的命令行工具并发送首条指令。文件改动会保留在这个会话的 Git 工作树中。</p>
-        <div className="selectors">
+        <h2>新建会话</h2>
+        <p>首条消息会自动创建独立的 Git 工作树。工具、账号和模型选择会保存在本次会话中。</p>
+        <div className="selectors session-fields">
           <label>
             AI 工具（CLI）
             <select
               value={agent}
               onChange={(e) => {
+                setManual(true)
                 setAgent(e.target.value)
-                setAccount('')
+                picker.changeAccount('')
+                setError('')
               }}
-              disabled={!enabled || pending || !host.agents.length}
+              disabled={!enabled || pending}
             >
-              {unavailable && (
+              {!agent && (
+                <option disabled value="">
+                  暂无可用的工具
+                </option>
+              )}
+              {agent && !host.agentChecks.some((a) => a.agentType === agent) && (
                 <option disabled value={agent}>
-                  {agent ? '工具不可用，请重新选择' : '没有可用的工具'}
+                  工具已移除，请重新选择
                 </option>
               )}
-              {host.agents.map((a) => {
-                const version = host.agentChecks.find((c) => c.agentType === a.agentType)?.version
-                return (
-                  <option key={a.agentType} value={a.agentType}>
-                    {a.name}
-                    {version && ' CLI · ' + version}
-                  </option>
-                )
-              })}
-            </select>
-          </label>
-          <label>
-            执行账号
-            <select
-              value={account}
-              onChange={(e) => setAccount(e.target.value)}
-              disabled={!enabled || pending || unavailable}
-            >
-              <option value="">默认档案或本机 CLI</option>
-              {account && !profiles.some((p) => p.id === account) && (
-                <option disabled value={account}>
-                  账号不可用，请重新选择
-                </option>
-              )}
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
+              {host.agentChecks.map((a) => (
+                <option key={a.agentType} value={a.agentType} disabled={a.status !== 'ready'}>
+                  {toolLabel(a)}
+                  {a.agentType === host.defaultAgent && ' · 默认'}
                 </option>
               ))}
             </select>
           </label>
+          <AccountAndModel picker={picker} disabled={!enabled || pending} />
         </div>
+        {picker.available && <Connection picker={picker} disabled={!enabled || pending} />}
         <AgentChecks
           host={host}
           enabled={enabled && !pending}
-          expanded={unavailable || host.agentChecks.some((c) => c.native && c.status !== 'ready')}
+          expanded={
+            !picker.available || host.agentChecks.some((c) => c.native && c.status !== 'ready')
+          }
         />
         <div className="compose">
           <textarea
             aria-label="消息"
             rows={5}
-            placeholder="描述要完成的任务…"
+            placeholder="发送第一条消息，例如请梳理这个仓库的启动流程…"
             maxLength={1024}
             value={text}
             disabled={!enabled || pending}
@@ -151,7 +149,7 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
               data-action="create"
               onClick={() => void start()}
             >
-              {pending ? '正在创建…' : '创建并发送'}
+              {pending ? '正在创建…' : '发送'}
               <ArrowUpOutlined />
             </button>
           </div>

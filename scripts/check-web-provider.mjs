@@ -3,10 +3,23 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { runWebFixture } from './web-fixture.mjs'
 const [agentType, mode] = process.argv.slice(2)
-if (!['--list', '--live', '--controls', '--interrupt', '--browser'].includes(mode))
-  throw new Error('Select an agent and --list, --live, --browser, --controls or --interrupt.')
+if (
+  ![
+    '--list',
+    '--inspect',
+    '--live',
+    '--live-model',
+    '--controls',
+    '--interrupt',
+    '--browser',
+    '--browser-model',
+  ].includes(mode)
+)
+  throw new Error(
+    'Select an agent and --list, --inspect, --live, --live-model, --browser, --browser-model, --controls or --interrupt.',
+  )
 await runWebFixture(undefined, async ({ host, origin, root }) => {
-  if (mode === '--browser') {
+  if (mode === '--browser' || mode === '--browser-model') {
     const { chromium } = await import('@playwright/test')
     const browser = await chromium.launch({
       channel: process.env.TESKRA_WEB_BROWSER || undefined,
@@ -19,6 +32,13 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
       await page.locator('[data-action="pair"]').click()
       await page.locator('[data-action="detect"]').click()
       await page.locator('.selectors select').first().selectOption({ value: agentType })
+      let selected
+      if (mode === '--browser-model') {
+        const select = page.getByLabel('模型', { exact: true })
+        await select.locator('option').nth(1).waitFor({ state: 'attached' })
+        ;[selected] = await select.selectOption({ index: 1 })
+        if (!selected) throw new Error('No selectable model detected.')
+      }
       const token = randomUUID().slice(0, 8)
       await page
         .getByLabel('消息', { exact: true })
@@ -31,6 +51,8 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
       const matched = (await page.locator('.incoming p').allTextContents()).join('').includes(token)
       if (!matched || !(await page.locator('[data-kind="completed"]').count()))
         throw new Error('Browser reply not confirmed.')
+      if (selected && !(await page.getByTestId('binding').textContent()).includes(selected))
+        throw new Error('Browser lost the chosen model.')
       console.log('Browser pairing, detection, send and reply passed')
     } finally {
       await browser.close()
@@ -67,6 +89,16 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
   }
   if (!snapshot.agents.some((a) => a.agentType === agentType)) throw new Error('Agent unavailable')
   const workspaceId = snapshot.workspaces[0].id
+  let model
+  if (mode === '--inspect' || mode === '--live-model') {
+    const info = await post('inspectAgent', { agentType, workspaceId })
+    console.log('Connected', info.connected, 'login', info.login, 'models', info.models.length)
+    if (!info.connected || (await post('state', {})).sessions.length)
+      throw new Error('Expected a successful probe without sessions')
+    if (mode === '--inspect') return
+    model = info.models[0]?.id
+    if (!model) throw new Error('No model available for selection.')
+  }
   if (mode === '--controls' || mode === '--interrupt') {
     for (const action of mode === '--interrupt' ? ['interrupt'] : ['approval', 'interrupt']) {
       const prompt =
@@ -128,9 +160,11 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
   const session = await post('create', {
     agentType,
     workspaceId,
+    model,
     operationId: randomUUID(),
     title: 'Do not use tools. Remember the token ' + token + '. Reply only with the token.',
   })
+  if (session.model !== model) throw new Error('Selected model was not bound to the session.')
   const common = { sessionId: session.id, epoch: session.epoch }
   let after = 0
   for (let round = 1; round <= 2; round++) {

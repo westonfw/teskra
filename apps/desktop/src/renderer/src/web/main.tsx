@@ -1,5 +1,6 @@
 import {
   ApiOutlined,
+  AppstoreOutlined,
   BranchesOutlined,
   CodeOutlined,
   DisconnectOutlined,
@@ -13,12 +14,15 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
+  SettingOutlined,
 } from '@ant-design/icons'
 import { Drawer, Spin } from 'antd'
 import type { NativeSession, WebSnapshot } from '@teskra/contracts'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Chat, NewSession } from './chat'
+import { ToolsPanel } from './tools-panel'
+import type { ToolChoice } from './tool-picker'
 import { errorMessage } from './client'
 import { choose, connect, logout, pair, refresh, useDesk } from './store'
 import './style.css'
@@ -127,7 +131,15 @@ function Pairing({ issue }: { issue: string | null }) {
 }
 
 const statusLabels = { idle: '空闲', working: '执行中', paused: '已暂停', uncertain: '待核对' }
-function Navigation({ host, close }: { host: WebSnapshot; close: () => void }) {
+function Navigation({
+  host,
+  close,
+  openPanel,
+}: {
+  host: WebSnapshot
+  close: () => void
+  openPanel: (panel: 'settings' | 'advanced') => void
+}) {
   const { workspaceId, sessionId, issue } = useDesk()
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
@@ -172,7 +184,7 @@ function Navigation({ host, close }: { host: WebSnapshot; close: () => void }) {
           onClick={() => select('')}
         >
           <PlusOutlined />
-          新建隔离会话
+          新建会话
         </button>
       )}
       <div className="caption">
@@ -209,6 +221,18 @@ function Navigation({ host, close }: { host: WebSnapshot; close: () => void }) {
           </button>
         ))}
       </div>
+      <div className="nav-actions">
+        {host.role === 'control' && (
+          <button data-action="settings" onClick={() => openPanel('settings')}>
+            <SettingOutlined />
+            AI 工具设置
+          </button>
+        )}
+        <button data-action="advanced" onClick={() => openPanel('advanced')}>
+          <AppstoreOutlined />
+          高级功能
+        </button>
+      </div>
       <footer>
         <div className="host">
           {issue ? <DisconnectOutlined /> : <ApiOutlined />}
@@ -235,6 +259,8 @@ function Workspace({ host }: { host: WebSnapshot }) {
   const { workspaceId, sessionId, chat, issue } = useDesk()
   const [menu, setMenu] = useState(false)
   const [tab, setTab] = useState<Tab>('chat')
+  const [panel, setPanel] = useState<'settings' | 'advanced' | null>(null)
+  const [selection, setSelection] = useState<ToolChoice>()
   const workspace = host.workspaces.find((w) => w.id === workspaceId)
   const session = chat?.session ?? host.sessions.find((s) => s.id === sessionId)
   const canWrite = host.role === 'control' && !issue
@@ -246,7 +272,22 @@ function Workspace({ host }: { host: WebSnapshot }) {
     setMenu(false)
     setTab('chat')
   }
-  const navigation = <Navigation host={host} close={close} />
+  const navigation = (
+    <Navigation
+      host={host}
+      close={close}
+      openPanel={(next) => {
+        setMenu(false)
+        setSelection(session)
+        setPanel(next)
+      }}
+    />
+  )
+  const sessionTool =
+    host.agentChecks.find((a) => a.agentType === session?.agentType)?.name ?? session?.agentType
+  const sessionAccount = session?.accountProfileId
+    ? (host.profiles.find((p) => p.id === session.accountProfileId)?.name ?? '原账号不可用')
+    : '主机 CLI 账号'
   const mailbox = tab === 'mailbox' && (
     <Suspense
       fallback={
@@ -261,6 +302,56 @@ function Workspace({ host }: { host: WebSnapshot }) {
   return (
     <div className="desk">
       <aside>{navigation}</aside>
+      {panel === 'settings' && host.role === 'control' && (
+        <ToolsPanel
+          key={workspaceId}
+          selection={selection}
+          host={host}
+          workspaceId={workspaceId}
+          enabled={canWrite}
+          close={() => setPanel(null)}
+        />
+      )}
+      {panel === 'advanced' && (
+        <Drawer title="高级功能" open size="min(440px, 100vw)" onClose={() => setPanel(null)}>
+          <div className="advanced-tools">
+            <h3>项目协作</h3>
+            <p>从收件箱派发已准备好的任务，跟踪多工具执行与评审结果。</p>
+            <button
+              onClick={() => {
+                setTab('mailbox')
+                setPanel(null)
+              }}
+              disabled={!workspace}
+            >
+              <InboxOutlined />
+              工作区收件箱
+            </button>
+            <h3>会话工作树</h3>
+            {!session && <p>选择会话后可检查文件、评审变更或打开终端。</p>}
+            {tabs.map(([id, label, icon]) =>
+              id === 'chat' || id === 'mailbox' ? null : (
+                <button
+                  key={id}
+                  disabled={!session}
+                  onClick={() => {
+                    setTab(id)
+                    setPanel(null)
+                  }}
+                >
+                  {icon}
+                  {label}
+                </button>
+              ),
+            )}
+            <h3>桌面端</h3>
+            <p>
+              任务与验收标准、工作流编排、记忆和权限管理仍在 Teskra
+              桌面端。使用相同数据目录时，请先退出 Web 宿主。
+            </p>
+          </div>
+        </Drawer>
+      )}
       <Drawer
         open={menu}
         title="工作台"
@@ -279,6 +370,11 @@ function Workspace({ host }: { host: WebSnapshot }) {
           <div className="trail">
             <span>{workspace?.name || '工作区'}</span>
             <h1 title={title}>{title}</h1>
+            {session && (
+              <small data-testid="binding">
+                {sessionTool} · {sessionAccount} · {session.model ?? '工具默认模型'}
+              </small>
+            )}
           </div>
           {host.role === 'read' && (
             <span className="readonly">
@@ -291,6 +387,19 @@ function Workspace({ host }: { host: WebSnapshot }) {
               <BranchesOutlined />
               独立工作树
             </span>
+          )}
+          {host.role === 'control' && (
+            <button
+              className="square"
+              aria-label="AI 工具设置"
+              title="AI 工具设置"
+              onClick={() => {
+                setSelection(session)
+                setPanel('settings')
+              }}
+            >
+              <SettingOutlined />
+            </button>
           )}
           <button className="square" aria-label="同步工作台" title="同步工作台" onClick={refresh}>
             <ReloadOutlined />
@@ -343,7 +452,11 @@ function Workspace({ host }: { host: WebSnapshot }) {
               key={workspaceId}
               host={host}
               workspaceId={workspaceId}
-              enabled={canWrite}
+              enabled={canWrite && panel !== 'settings'}
+              manage={(choice) => {
+                setSelection(choice)
+                setPanel('settings')
+              }}
             />
           ) : (
             <div className="empty">
