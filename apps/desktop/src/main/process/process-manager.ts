@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs'
-
 import type { IPty } from 'node-pty'
 import { spawn as spawnPty } from 'node-pty'
 
@@ -8,7 +6,12 @@ import type { IpcResult, PublicAppError, WorkbenchEvents } from '@teskra/contrac
 import type { EventBus } from '../events/event-bus'
 import { type InternalAppError, toPublicError } from '../errors'
 import { getLogger } from '../logger'
-import { ManagedPipe, type PipeRequest } from './managed-pipe'
+import {
+  type ManagedPipe,
+  type PipeRequest,
+  createNodeShimIO,
+  createPipeProcessManager,
+} from './managed-pipe'
 import {
   resolveSpawnEnv,
   type ShellExecutionContext,
@@ -133,20 +136,6 @@ export interface ProcessManagerDeps {
   readonly now?: () => string
 }
 
-/** node:fs binding for the CmdShimIO seam (read failures degrade to fallback). */
-function createNodeShimIO(): CmdShimIO {
-  return {
-    read(path) {
-      try {
-        return readFileSync(path, 'utf8')
-      } catch {
-        return undefined
-      }
-    },
-    exists: (path) => existsSync(path),
-  }
-}
-
 interface ActiveProcess {
   readonly info: ManagedProcess
   readonly pty: IPty
@@ -208,11 +197,16 @@ function toPtyContext(request: ProcessStartRequest): ShellExecutionContext {
  */
 export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
   const active = new Map<string, ActiveProcess>()
-  const pipes = new Map<string, ManagedPipe>()
   const spawn = deps.spawn ?? spawnPty
   const hostPlatform = deps.hostPlatform ?? process.platform
   const shimIO = deps.shimIO ?? createNodeShimIO()
   const now = deps.now ?? (() => new Date().toISOString())
+  const { pipes, startPipe } = createPipeProcessManager(
+    (id) => active.has(id),
+    hostPlatform,
+    shimIO,
+    now,
+  )
   const logger = getLogger('process')
 
   const getActive = (processId: string): IpcResult<ActiveProcess> => {
@@ -244,32 +238,7 @@ export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
   }
 
   const manager: ProcessManager = {
-    startPipe(request) {
-      if (!request.id.trim() || !request.command.trim() || manager.get(request.id)) {
-        return fail({
-          code: 'VALIDATION_FAILED',
-          message: 'Missing command or invalid process ID.',
-          retryable: false,
-        })
-      }
-      const status = request.runtime.validate()
-      if (!status.ok) return status
-      try {
-        const pipe = new ManagedPipe(request, hostPlatform === 'win32', shimIO, now)
-        pipes.set(request.id, pipe)
-        void pipe.exited.then(() => {
-          if (pipes.get(request.id) === pipe) pipes.delete(request.id)
-        })
-        return { ok: true, data: pipe }
-      } catch (cause) {
-        return fail({
-          code: 'UNKNOWN',
-          message: 'Failed to launch native session.',
-          retryable: false,
-          cause,
-        })
-      }
-    },
+    startPipe,
     start(request) {
       if (request.id.trim().length === 0 || request.command.trim().length === 0) {
         return fail({

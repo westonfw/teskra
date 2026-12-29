@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs'
+import type { IpcResult } from '@teskra/contracts'
+import { toPublicError } from '../errors'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { Transform, Writable } from 'node:stream'
@@ -162,4 +165,67 @@ export class ManagedPipe extends EventEmitter {
       return false
     }
   }
+}
+
+/** node:fs binding for the CmdShimIO seam (read failures degrade to fallback). */
+export function createNodeShimIO(): CmdShimIO {
+  return {
+    read(path) {
+      try {
+        return readFileSync(path, 'utf8')
+      } catch {
+        return undefined
+      }
+    },
+    exists: (path) => existsSync(path),
+  }
+}
+
+// The pipe-only part of ProcessManager can be bundled into the client shell
+// without loading the Web host's PTY native module in Electron.
+export function createPipeProcessManager(
+  reserved: (id: string) => boolean = () => false,
+  hostPlatform: NodeJS.Platform = process.platform,
+  shimIO: CmdShimIO = createNodeShimIO(),
+  now: () => string = () => new Date().toISOString(),
+) {
+  const pipes = new Map<string, ManagedPipe>()
+  function startPipe(request: PipeRequest): IpcResult<ManagedPipe> {
+    if (
+      !request.id.trim() ||
+      !request.command.trim() ||
+      pipes.has(request.id) ||
+      reserved(request.id)
+    ) {
+      return {
+        ok: false,
+        error: toPublicError({
+          code: 'VALIDATION_FAILED',
+          message: 'Missing command or invalid process ID.',
+          retryable: false,
+        }),
+      }
+    }
+    const status = request.runtime.validate()
+    if (!status.ok) return status
+    try {
+      const pipe = new ManagedPipe(request, hostPlatform === 'win32', shimIO, now)
+      pipes.set(request.id, pipe)
+      void pipe.exited.then(() => {
+        if (pipes.get(request.id) === pipe) pipes.delete(request.id)
+      })
+      return { ok: true, data: pipe }
+    } catch (cause) {
+      return {
+        ok: false,
+        error: toPublicError({
+          code: 'UNKNOWN',
+          message: 'Failed to launch native session.',
+          retryable: false,
+          cause,
+        }),
+      }
+    }
+  }
+  return { startPipe, pipes }
 }
