@@ -367,6 +367,11 @@ export function Chat({ host, chat, enabled }: ChatProps & { chat: Conversation }
               )}
             </div>
           )}
+          {hasInput && status === 'paused' && !!queuedMessages.length && (
+            <div className="notice" role="status">
+              消息已保留，无需重发。核对后点击「恢复」继续发送。
+            </div>
+          )}
           {!!queuedMessages.length && (
             <div className="queue">
               <b>排队中 · {queuedMessages.length}</b>

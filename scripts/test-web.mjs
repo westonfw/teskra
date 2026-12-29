@@ -33,7 +33,7 @@ async function authorize(page, url, code) {
   )
 }
 
-export async function testWeb({ url, code, pair, revoke, restart }) {
+export async function testWeb({ url, code, pair, revoke, restart, detachCheckout }) {
   const failures = []
   const browser = await chromium.launch({
     channel: process.env.TESKRA_WEB_BROWSER || process.env.TESKRA_LAB_BROWSER || undefined,
@@ -230,6 +230,18 @@ export async function testWeb({ url, code, pair, revoke, restart }) {
         .evaluateAll((items) => items.map((el) => [el.dataset.seq, el.textContent])),
       history,
     )
+    const restoreBranch = await detachCheckout()
+    await message(restored).fill('恢复后发送一次')
+    await message(restored).press('Enter')
+    await visible(restored.getByText(/消息已保留，无需重发/))
+    await expect(restored.locator('.queue li')).toHaveCount(1)
+    await action(restored, 'resume').click()
+    await expect(restored.locator('.dock [role="alert"]')).toContainText('未处于原分支')
+    await expect(restored.locator('.queue li')).toHaveCount(1)
+    await restoreBranch()
+    await action(restored, 'resume').click()
+    await visible(restored.locator('[data-kind="completed"]').nth(3))
+    await expect(restored.locator('.queue li')).toHaveCount(0)
     await action(restored, 'logout').click()
     await visible(restored.getByLabel('配对码', { exact: true }))
     assert.deepEqual(failures, [])

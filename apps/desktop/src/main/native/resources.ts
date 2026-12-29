@@ -175,10 +175,57 @@ const guard = z.strictObject({
 
 /** Include untracked bytes as well as staged and unstaged changes. Fail closed
  * on a large/ambiguous checkout instead of resuming on a partial comparison. */
-export async function fingerprint(services: RuntimeServices, workspace: Workspace, tree: Worktree) {
+export async function fingerprint(
+  services: Pick<RuntimeServices, 'commands' | 'runtimeFor'>,
+  workspace: Pick<Workspace, 'path' | 'runtime'>,
+  tree: Pick<Worktree, 'path' | 'branch'>,
+) {
   const runtime = unwrap(services.runtimeFor(workspace.runtime))
   const cwd = tree.path
-  requireWeb((await realpath(cwd)) === resolve(cwd))
+  // Before Git 2.31 rev-parse echoes --path-format=absolute as a line of
+  // output and exits successfully. Resolve each common dir from its own cwd.
+  async function layout(dir: string, issue: string) {
+    const root = await realpath(dir).catch(() => null)
+    requireWeb(root === resolve(dir), issue)
+    const result = await services.commands.run({
+      command: 'git',
+      runtime,
+      cwd: dir,
+      args: ['rev-parse', '--show-toplevel', '--git-common-dir'],
+      timeoutMs: 12000,
+    })
+    requireWeb(result.ok && result.data.exitCode === 0, issue)
+    const lines = result.data.stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+    const [top, common] = lines
+    requireWeb(lines.length === 2 && top && isAbsolute(top) && common, issue)
+    requireWeb((await realpath(top).catch(() => null)) === root, issue)
+    const shared = await realpath(resolve(dir, common)).catch(() => null)
+    requireWeb(shared, issue)
+    return { top, shared }
+  }
+  const checkout = await layout(
+    cwd,
+    '无法核实会话工作树目录，请在主机运行 git worktree list 核对位置。',
+  )
+  const project = await layout(workspace.path, '无法核实原项目目录，请检查主机上的仓库是否已移动。')
+  requireWeb(
+    checkout.shared === project.shared,
+    '会话工作树与原项目不属于同一个 Git 仓库，请在主机核对后再恢复。',
+  )
+  // A same-named tag can make --abbrev-ref return heads/<branch>.
+  const head = await services.commands.run({
+    command: 'git',
+    runtime,
+    cwd,
+    args: ['symbolic-ref', '--quiet', 'HEAD'],
+    timeoutMs: 12000,
+  })
+  requireWeb(head.ok && [0, 1].includes(head.data.exitCode), '无法读取会话工作树的 Git 分支。')
+  requireWeb(
+    head.data.exitCode === 0 &&
+      head.data.stdout.replace(/\r?\n$/, '') === 'refs/heads/' + tree.branch,
+    '会话工作树未处于原分支 ' + tree.branch + '。请在主机运行 git worktree list 核对后再恢复。',
+  )
   async function git(...args: string[]) {
     const result = unwrap(
       await services.commands.run({ command: 'git', runtime, cwd, args, timeoutMs: 12000 }),
@@ -187,37 +234,8 @@ export async function fingerprint(services: RuntimeServices, workspace: Workspac
     return result.stdout
   }
   const hash = createHash('sha256')
-  const metadata = (
-    await git(
-      'rev-parse',
-      '--path-format=absolute',
-      '--show-toplevel',
-      '--git-common-dir',
-      '--abbrev-ref',
-      'HEAD',
-    )
-  )
-    .trimEnd()
-    .split(/\r?\n/)
-  const [top, common, branch] = metadata
-  const expected = unwrap(
-    await services.commands.run({
-      command: 'git',
-      runtime,
-      cwd: workspace.path,
-      args: ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-      timeoutMs: 12000,
-    }),
-  )
-  requireWeb(
-    top &&
-      common &&
-      branch === tree.branch &&
-      expected.exitCode === 0 &&
-      (await realpath(top)) === (await realpath(cwd)) &&
-      (await realpath(common)) === (await realpath(expected.stdout.trimEnd())),
-    '工作树或分支已变化，请先在主机核对。',
-  )
+  // Preserve the existing digest format, including Git's Windows slashes.
+  const metadata = [checkout.top, checkout.shared.split(sep).join('/'), tree.branch]
   hash.update(JSON.stringify(metadata))
   hash.update(await git('rev-parse', '--verify', 'HEAD'))
   hash.update(await git('status', '--porcelain=v1', '-z', '--untracked-files=all'))

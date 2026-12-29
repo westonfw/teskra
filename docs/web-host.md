@@ -50,6 +50,8 @@ npm run web -- --workspace "/path/to/repo" --trust --agent-path "codex=/absolute
 | 未接入原生对话 | 工具可以具有不同能力。例如 Kimi Code 安装后可在收件箱中执行任务，暂未接入 Web 多轮对话。 |
 | 终端能用，网页中的模型不同 | 选择「跟随 CLI 配置」，核对所选档案或默认档案。无档案时使用主机上的 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR` 绝对路径，未设置时使用 CLI 的常规用户目录。切换目录后需新建会话。 |
 | 无法创建工作树 | 检查仓库是否有提交、是否位于命名分支，以及工作树目录的写权限。 |
+| Git 2.28.0 新建会话时提示「工作树或分支已变化」 | 旧版宿主使用了 [Git 2.31 才引入的路径选项](https://raw.githubusercontent.com/git/git/v2.31.0/Documentation/RelNotes/2.31.0.txt)。更新 Teskra 后执行 `npm run build:web`，按原参数重启服务并重新配对，打开原会话。确认排队消息和工作树无误后点击「恢复」，无需重新发送。 |
+| 工作树分支或所属仓库不匹配 | 在主机的项目目录运行 `git worktree list`。核对会话对应的 `agent/web-…` 分支和工作树目录。确认并处理实际变动后再恢复。不要为了消除提示而删除工作树或重置改动。 |
 
 ### 使用已配置的自定义模型
 
@@ -88,6 +90,7 @@ npm run web -- --workspace /srv/repo --origin https://work.example.org:7443 --bi
 
 Linux、Node 22.24.0 和 Chrome 下，在临时 Git 仓库中完成以下验证。
 
+- 使用 Git 2.28.0、包含中文和空格的路径复现旧版宿主在首次发送前暂停。更新后从原队列恢复，测试工具只收到一次原消息，新会话也能发送。Git 2.28.0 和 2.53.0 均通过 Web 回归。Windows 实机待验证。
 - 自定义模型回归使用真实 CLI、隔离的配置目录和本机模拟模型服务。Codex 未登录官方账号，候选列表不含自定义模型，两轮请求均使用配置的模型。Claude Code 分别验证 `model`、`ANTHROPIC_MODEL`、模拟令牌、模拟 API 密钥和显式选模，均收到预期回复。
 - Codex CLI 与 Claude Code CLI 使用已登录账号进行无提示检查，分别返回 9 和 14 个模型。数量取决于账号和 CLI。另用空配置目录验证未登录状态。
 - 两个工具均通过指定模型的两轮对话、恢复、跨账号目录拒绝及浏览器选模测试。在设置面板确认真实测试后，隔离会话收到 OK，刷新仍保留所选模型。

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
+import { createCommandRunner } from '../apps/desktop/out/server/host.mjs'
 import { runWebFixture } from './web-fixture.mjs'
 import { testWeb } from './test-web.mjs'
 const accepted = []
@@ -57,10 +58,22 @@ const testProvider = {
   },
 }
 await runWebFixture(testProvider, async ({ host, origin, start }) => {
+  const commands = createCommandRunner()
+  async function git(...args) {
+    const result = await commands.run({ command: 'git', cwd: checkout, args, timeoutMs: 10000 })
+    assert.ok(result.ok && result.data.exitCode === 0)
+    return result.data.stdout.trimEnd()
+  }
   await testWeb({
     url: origin,
     code: host.pair('control'),
     pair: (role) => host.pair(role),
+    async detachCheckout() {
+      const original = await git('branch', '--show-current')
+      assert.match(original, /^agent\/web-/)
+      await git('checkout', '--detach')
+      return () => git('checkout', original)
+    },
     revoke: () => host.revoke(host.devices().find((d) => d.role === 'read').id),
     async restart() {
       await host.close()
@@ -69,7 +82,8 @@ await runWebFixture(testProvider, async ({ host, origin, start }) => {
     },
   })
   assert.equal(ids.size, 1)
-  assert.equal(accepted.length, 3)
+  assert.equal(accepted.length, 4)
+  assert.equal(accepted.filter((text) => text === '恢复后发送一次').length, 1)
   // Exercise the actual host journal after the browser has disconnected.
   // The queue survives host restarts but never bypasses identity or drift checks.
   let cookie = ''
@@ -120,10 +134,10 @@ await runWebFixture(testProvider, async ({ host, origin, start }) => {
   const send = { ...common, type: 'send', text: 'new intent', operationId: randomUUID() }
   await Promise.all([post('command', send), post('command', send)])
   assert.equal((await waitFor('paused')).queuedMessages.length, 1)
-  assert.equal(accepted.length, 3)
+  assert.equal(accepted.length, 4)
   await post('command', { ...common, type: 'resume', operationId: randomUUID() })
   await waitFor('idle')
-  assert.equal(accepted.length, 4)
+  assert.equal(accepted.length, 5)
   assert.equal(ids.size, 1)
   await post('command', { ...send, text: '审批', operationId: randomUUID() })
   const until = Date.now() + 10000
@@ -137,7 +151,7 @@ await runWebFixture(testProvider, async ({ host, origin, start }) => {
   assert.ok(restored.sessions[0].epoch > s.epoch)
   assert.equal((await waitFor('paused')).pendingRequestId, null)
   await assert.rejects(post('command', send))
-  assert.equal(accepted.length, 5)
+  assert.equal(accepted.length, 6)
   console.log(
     'Worktree drift, concurrent duplicate sends, shutdown and stale host commands passed.',
   )
