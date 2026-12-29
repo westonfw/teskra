@@ -1,13 +1,7 @@
-# TASK-073 — release pipeline (build → sign → package → checksum → notes).
-#
-# Separate from ci.yml on purpose: this workflow is tag-triggered and never
-# gates merging. Signing is optional — without the TESKRA_CSC_* secrets the
-# same pipeline produces unsigned artifacts (see docs/release.md).
-name: Release
+# ADR-0019: retained only for manual maintenance of the frozen client.
+name: Legacy desktop release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
@@ -38,6 +32,9 @@ jobs:
 
       - name: Install dependencies (lockfile-only)
         run: npm ci
+
+      - name: Prepare the legacy Electron runtime
+        run: npm run setup:desktop
 
       - name: Build → sign (if secrets present) → package → checksum → notes
         # electron-builder picks up CSC_LINK/CSC_KEY_PASSWORD automatically;

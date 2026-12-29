@@ -1,14 +1,4 @@
-# TASK-091 — Windows CI baseline.
-#
-# windows-latest is the required merge gate (Windows-first project with native
-# modules). ubuntu-latest is fast feedback only: `allow-failure` marks it
-# continue-on-error so Linux-only issues never block merging.
-#
-# Extensibility contract for later tasks (do NOT restructure this file):
-# append steps to the "Smoke checks" block at the bottom. Owners:
-#   TASK-005  better-sqlite3  -> require smoke
-#   TASK-013  node-pty        -> require smoke
-#   TASK-072  electron-builder-> packaged artifact smoke
+# ADR-0019: Web and shared Runtime only. Windows remains the required gate.
 name: CI
 
 on:
@@ -50,8 +40,6 @@ jobs:
           cache: npm
 
       - name: Install dependencies (lockfile-only)
-        # npm ci runs apps/desktop's postinstall (install-electron), which
-        # downloads the Electron binary on both Windows and Ubuntu runners.
         run: npm ci
 
       - name: Typecheck
@@ -69,77 +57,17 @@ jobs:
       - name: Build
         run: npm run build
 
-      # --- Smoke checks (append below; added by TASK-005 / TASK-013 / TASK-072) ---
       - name: better-sqlite3 require smoke (TASK-005)
-        # npm ci already ran apps/desktop's postinstall (install-electron &&
-        # electron-rebuild); verify the native module loads and executes SQL.
         shell: bash
         run: node -e "const db=require('better-sqlite3')(':memory:');db.exec('CREATE TABLE t(a INTEGER)');db.prepare('INSERT INTO t VALUES (?)').run(1);if(db.prepare('SELECT a FROM t').get().a!==1)process.exit(1);console.log('better-sqlite3 smoke OK')"
 
-      - name: node-pty Electron ABI spawn smoke (TASK-013)
-        # npm ci rebuilt native modules for Electron. ELECTRON_RUN_AS_NODE
-        # exercises Electron's embedded Node ABI without opening a GUI.
-        shell: bash
-        run: ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/smoke-node-pty.mjs
+      - name: node-pty on the Web host Node ABI
+        run: node scripts/smoke-node-pty.mjs
 
-      - name: Security baseline assertions (TASK-002)
-        run: node scripts/assert-security-baseline.mjs
-
-      - name: Packaged artifact smoke (TASK-072)
-        # electron-builder --dir on the runner OS: exercises the full
-        # packaging pipeline (incl. npmRebuild against the Electron ABI) and
-        # asserts node-pty/better-sqlite3 are asar-unpacked. The NSIS
-        # installer itself is verified manually on Windows ([Windows 验证]).
-        shell: bash
-        run: |
-          npm run pack --workspace @teskra/desktop
-          node scripts/smoke-packaged-artifact.mjs
-
-      - name: Web host, browser and HTTPS smoke (TASK-155/158)
-        if: runner.os == 'Linux'
+      - name: Web host and browser smoke
         env:
           TESKRA_WEB_BROWSER: chrome
-        run: |
-          npm run test:web
-          npm run test:web:tls
+        run: node scripts/smoke-web.mjs
 
-  # TASK-076 — Electron E2E (Playwright _electron API). Kept as a separate,
-  # non-gating job until the suite is verified on a real Windows runner; the
-  # existing build job above remains the untouched merge gate.
-  e2e:
-    name: e2e-${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Resolve Node version from package.json engines
-        id: node
-        shell: bash
-        run: echo "version=$(node -p "require('./package.json').engines.node.match(/\d+/)[0]")" >> "$GITHUB_OUTPUT"
-
-      - name: Setup Node ${{ steps.node.outputs.version }}
-        uses: actions/setup-node@v5
-        with:
-          node-version: ${{ steps.node.outputs.version }}
-          cache: npm
-
-      - name: Install dependencies (lockfile-only)
-        run: npm ci
-
-      - name: E2E tests (Windows)
-        if: matrix.os == 'windows-latest'
-        run: npm run test:e2e
-
-      - name: E2E tests (Ubuntu, xvfb)
-        if: matrix.os == 'ubuntu-latest'
-        # Headless runner: xvfb provides the display; the Chromium setuid
-        # sandbox is unavailable in the container.
-        run: xvfb-run -a npm run test:e2e
-        env:
-          TESKRA_E2E_NO_SANDBOX: '1'
+      - name: Web HTTPS and device authorization
+        run: node scripts/smoke-web-tls.mjs

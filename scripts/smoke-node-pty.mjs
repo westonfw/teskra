@@ -18,7 +18,7 @@ const terminal = spawn(command, args, {
 let output = ''
 const timer = setTimeout(() => {
   terminal.kill()
-  console.error('node-pty Electron ABI smoke timed out')
+  console.error('node-pty Node ABI smoke timed out')
   process.exit(1)
 }, 5_000)
 
@@ -31,7 +31,7 @@ terminal.onExit(({ exitCode }) => {
     console.error(`node-pty smoke failed (exit=${String(exitCode)}): ${JSON.stringify(output)}`)
     process.exit(1)
   }
-  console.log('node-pty Electron ABI smoke OK')
+  console.log('node-pty Node ABI smoke OK')
   // ConPTY keeps the agent pipes open after the child exits on Windows; the
   // event loop never drains, so exit explicitly instead of hanging CI.
   process.exit(0)

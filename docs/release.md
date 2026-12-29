@@ -4,6 +4,8 @@
 
 打包配置本身见 `apps/desktop/electron-builder.yml`（TASK-072）；本文只覆盖其上游/下游环节。
 
+> **冻结期说明**　此文保留旧桌面发布流程。按 [ADR-0019](decisions/0019-web-first-shared-client.md) 暂停桌面构建、测试和自动发布。根目录的 dev、build 和验证命令均已指向 Web。仅在未来明确恢复客户端维护时，使用独立检出执行 `npm ci` 和 `npm run setup:desktop`，再按需使用 `npm run dev:desktop` 或 `npm run build:desktop`。避免在 Web 的依赖目录中重建 Electron ABI。
+
 ## 流水线入口
 
 ```bash
@@ -104,12 +106,12 @@ node scripts/make-checksums.mjs --verify
 
 `.github/workflows/release.yml`（与 CI 门禁分离，不影响 `ci.yml` 的合并门禁）：
 
-- 触发：推送 `v*` tag，或 `workflow_dispatch` 手动触发；
+- 冻结期仅保留 `workflow_dispatch` 手动入口，标签推送不再触发；
 - Runner：`windows-latest`，Node 版本从 `engines` 读取；
-- 步骤：`npm ci` → `node scripts/release.mjs`（携带 `TESKRA_CSC_LINK` /
+- 步骤：`npm ci` → `npm run setup:desktop` → `node scripts/release.mjs`（携带 `TESKRA_CSC_LINK` /
   `TESKRA_CSC_KEY_PASSWORD` Secret）→ 上传 `*.exe`、`SHA256SUMS.txt`、
   `RELEASE_NOTES.md` 为 workflow artifact；
 - 未配置 Secret 时同样能跑通，产出未签名安装包。
 
 > **[Windows 验证] 未验证**：release workflow 尚未在 windows-latest runner 上实际运行过
-> （本仓库尚无 git tag）。首次发布前需推送一个 `v0.x.0` tag 实测。
+> （本仓库尚无 git tag）。未来恢复发布前需单独验证。
