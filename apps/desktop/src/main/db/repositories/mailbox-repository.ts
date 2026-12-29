@@ -32,6 +32,16 @@ export function createMailboxRepository(db: Database.Database) {
   const list = db.prepare<[string], Record<string, unknown>>(
     projection + ' ORDER BY d.created_at DESC,d.id LIMIT 128',
   )
+  const confirmed = db
+    .prepare<[string], string>(
+      `SELECT t.id FROM tasks t
+    WHERE t.workspace_id=? AND t.archived_at IS NULL AND EXISTS (
+      SELECT 1 FROM acceptance_criteria_sets s
+      JOIN acceptance_criteria c ON c.criteria_set_id=s.id
+      WHERE s.task_id=t.id AND s.status='confirmed'
+    )`,
+    )
+    .pluck()
   const epoch = db.prepare<[], number>('SELECT epoch FROM native_session_host WHERE id=1').pluck()
   const host = epoch.get()
   function verifyHost() {
@@ -84,6 +94,24 @@ export function createMailboxRepository(db: Database.Database) {
   return {
     get,
     verifyHost,
+    confirmedTasks(workspaceId: string) {
+      return new Set(confirmed.all(workspaceId))
+    },
+    // The task, its criteria and the queued dispatch share one commit. A
+    // replay must resolve the operation before allocating another task ID.
+    withOperation(
+      workspaceId: string,
+      operationId: string,
+      create: (previous: MailDispatch | undefined) => MailDispatch,
+    ) {
+      return db
+        .transaction(() => {
+          verifyHost()
+          const row = byOperation.get(workspaceId, operationId)
+          return create(row ? project(row) : undefined)
+        })
+        .immediate()
+    },
     list(workspace: string) {
       return list.all(workspace).map(project)
     },

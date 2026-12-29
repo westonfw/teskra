@@ -148,7 +148,8 @@ function ToolDetails({
         <p>恢复自动查找</p>
         <code>path {tool.agentType} --clear</code>
         <p>
-          如启动时使用了 --agent-path，请先移除对应参数再重启。账号档案由桌面端「设置 → 账号」管理。
+          如启动时使用了 --agent-path，请先移除对应参数再重启。可以选择已有账号档案，或直接使用主机
+          CLI 配置。
         </p>
       </details>
     </div>

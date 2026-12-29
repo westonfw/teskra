@@ -202,6 +202,8 @@ export function createMailbox(
     stop() {
       closing = true
     },
+    confirmedTasks: repository.confirmedTasks,
+    withOperation: repository.withOperation,
     dispatch: repository.dispatch,
     list: repository.list,
     get: repository.get,

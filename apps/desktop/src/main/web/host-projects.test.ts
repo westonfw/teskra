@@ -158,3 +158,42 @@ it('archives an empty checkout without a provider turn and refuses cross-project
   ])
   expect(open).not.toHaveBeenCalled()
 }, 30000)
+
+it('queues a Web task with its confirmed criteria once, without a desktop client or an Agent run', async () => {
+  const { parent, start, open } = await fixture()
+  const { post, read } = await start([], [parent])
+  const project = (name: string) =>
+    post('projectCreate', { parent, name, kind: 'git', trust: true })
+  const { id: workspaceId } = await project('mail')
+  const other = await project('other')
+  const draft = {
+    workspaceId,
+    operationId: randomUUID(),
+    title: 'Update the docs',
+    instruction: 'Document the project entry point',
+    criteria: ['Explain how to start the service'],
+    worker: FAKE_AGENT.id,
+    confirm: true as const,
+  }
+  await expect(read('mailCreate', draft)).rejects.toThrow('403')
+  await expect(post('mailCreate', { ...draft, criteria: [] })).rejects.toThrow()
+  expect(await read('mailTasks', { workspaceId })).toEqual([])
+  const item = await post('mailCreate', draft)
+  expect(item.status).toBe('queued')
+  expect(await post('mailCreate', draft)).toEqual(item)
+  await expect(post('mailCreate', { ...draft, criteria: ['different'] })).rejects.toThrow()
+  expect(await read('mailTasks', { workspaceId })).toEqual([
+    { id: item.taskId, title: draft.title, confirmed: true },
+  ])
+  const dispatch = {
+    workspaceId,
+    taskId: item.taskId,
+    prompt: 'Check formatting',
+    agentType: draft.worker,
+    operationId: randomUUID(),
+  }
+  await expect(post('mailDispatch', { ...dispatch, workspaceId: other.id })).rejects.toThrow()
+  expect((await post('mailDispatch', dispatch)).taskId).toBe(item.taskId)
+  expect(await read('projectTrees', { workspaceId })).toEqual([])
+  expect(open).not.toHaveBeenCalled()
+}, 30000)

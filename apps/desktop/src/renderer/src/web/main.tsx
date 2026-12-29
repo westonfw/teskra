@@ -255,7 +255,7 @@ function Navigation({
         </div>
         <span>
           {host.role === 'control' ? '可操作' : '只读设备'} ·{' '}
-          {host.credentialAvailable ? '凭据可用' : '使用主机 CLI 配置 · 桌面密钥库未启用'}
+          {host.credentialAvailable ? '凭据可用' : '使用主机 CLI 配置'}
         </span>
         <button
           data-action="logout"
@@ -385,10 +385,10 @@ function Workspace({ host }: { host: WebSnapshot }) {
                 </button>
               ),
             )}
-            <h3>桌面端</h3>
+            <h3>执行主机</h3>
             <p>
-              自定义工作流编排、记忆和权限管理仍在 Teskra 桌面端。使用相同数据目录时，请先退出 Web
-              宿主。
+              当前连接到 {location.host}
+              。工具、文件与终端都在这台主机上运行。关闭网页后，已启动的任务仍会继续。
             </p>
           </div>
         </Drawer>

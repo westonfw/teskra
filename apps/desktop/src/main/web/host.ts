@@ -11,7 +11,8 @@ import { discoverAgents, type AgentTarget } from '../native/resources'
 import type { openNativeProvider, probeNativeProvider } from '../native/providers'
 import { createMailbox } from '../native/mailbox'
 import { createWebProjects, projectTrees } from './projects'
-import { createWebJobs } from './jobs'
+import { containsSecretValue } from '../redact'
+import { createWebJobs, createConfirmedTask } from './jobs'
 import { createWebReview } from './review'
 import { createWebTerminals } from './terminal'
 import { createWebHttp } from './http'
@@ -139,15 +140,19 @@ export async function startWebHost(options: HostOptions) {
       requireWeb(root.gitRoot, '任务、团队和交接需要 Git 仓库。')
       return root
     }
+    function headless(id: string) {
+      return (
+        !!services.registry.get(id)?.capabilities.headless &&
+        catalog.checks.some((a) => a.agentType === id && a.headless)
+      )
+    }
     const work = (jobs = createWebJobs(
       runtime,
       services,
       review,
       roots,
       gitWorkspace,
-      (id) =>
-        !!services.registry.get(id)?.capabilities.headless &&
-        catalog.checks.some((c) => c.agentType === id && c.headless),
+      headless,
       tasks,
       () => http?.wakeJobs(),
     ))
@@ -376,18 +381,71 @@ export async function startWebHost(options: HostOptions) {
         case 'mailTasks': {
           const r = webRequests.mailTasks.parse(body)
           gitWorkspace(r.workspaceId)
-          return unwrap(runtime.task.list(r)).map(({ id, title }) => ({ id, title }))
+          const confirmed = inbox.confirmedTasks(r.workspaceId)
+          return unwrap(runtime.task.list(r)).map(({ id, title }) => ({
+            id,
+            title,
+            confirmed: confirmed.has(id),
+          }))
         }
         case 'mailList': {
           const { workspaceId } = webRequests.mailList.parse(body)
           gitWorkspace(workspaceId)
           return inbox.list(workspaceId)
         }
+        case 'mailCreate': {
+          authorize()
+          const r = webRequests.mailCreate.parse(body)
+          const {
+            workspaceId,
+            operationId,
+            worker: agentType,
+            instruction: prompt,
+            title,
+            criteria,
+          } = r
+          gitWorkspace(workspaceId)
+          requireWeb(headless(agentType), '所选工具无法执行自动任务，请检查主机 CLI。')
+          requireWeb(!containsSecretValue(JSON.stringify(r)), '请勿在任务或验收标准中输入密钥。')
+          const job = inbox.withOperation(workspaceId, operationId, (previous) => {
+            if (previous) {
+              const task = unwrap(runtime.task.get({ id: previous.taskId }))
+              requireWeb(
+                task?.workspaceId === workspaceId &&
+                  task.title === title &&
+                  previous.prompt === prompt &&
+                  previous.agentType === agentType &&
+                  !previous.parentId,
+                '派发内容已变化，请刷新收件箱。',
+              )
+              const confirmed = unwrap(runtime.criteria.listSets({ taskId: task.id })).find(
+                (s) => s.status === 'confirmed',
+              )
+              const saved = confirmed && unwrap(runtime.criteria.getSet({ setId: confirmed.id }))
+              requireWeb(
+                saved &&
+                  saved.criteria.length === criteria.length &&
+                  saved.criteria.every((c, i) => c.description === criteria[i]),
+                '验收标准已变化，请刷新收件箱。',
+              )
+              return previous
+            }
+            const { taskId } = createConfirmedTask(runtime, workspaceId, title, prompt, criteria)
+            return inbox.dispatch({ workspaceId, taskId, agentType, operationId, prompt })
+          })
+          wake()
+          return job
+        }
         case 'mailDispatch': {
           const r = webRequests.mailDispatch.parse(body)
           gitWorkspace(r.workspaceId)
-          requireWeb(services.registry.get(r.agentType)?.capabilities.headless)
+          requireWeb(headless(r.agentType), '所选工具无法执行自动任务，请检查主机 CLI。')
           authorize()
+          requireWeb(
+            inbox.confirmedTasks(r.workspaceId).has(r.taskId),
+            '请选择当前项目中已确认验收标准的任务。',
+          )
+          requireWeb(!containsSecretValue(r.prompt), '请勿在任务说明中输入密钥。')
           const job = inbox.dispatch(r)
           wake()
           return job

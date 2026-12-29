@@ -11,7 +11,7 @@ export function describe(check: WebAgentCheck) {
     case 'not-found':
       return '没找到命令，请检查主机安装和 PATH'
     case 'check-failed':
-      if (check.overridden) return '指定路径检测失败，请检查启动参数或桌面端的可执行文件设置'
+      if (check.overridden) return '指定路径检测失败，请检查 --agent-path 或主机控制台的 path 设置'
       return '检测失败，请在主机检查可执行文件和版本命令'
     case 'unsupported':
       return (

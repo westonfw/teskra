@@ -11,6 +11,9 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
   const [jobs, setJobs] = useState<MailDispatch[]>([])
   const [tasks, setTasks] = useState<ResponseOf<'mailTasks'>>([])
   const [taskId, setTaskId] = useState('')
+  const [newTitle, setNewTitle] = useState('')
+  const [requirements, setRequirements] = useState('')
+  const [reviewers, setReviewers] = useState<Record<string, string>>({})
   const [agent, setAgent] = useState('')
   const [parentKey, setParentKey] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -59,7 +62,16 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
   const tools = host.agentChecks.filter((a) => a.headless)
   const name = (type: string) => host.agentChecks.find((a) => a.agentType === type)?.name ?? type
   const title = (id: string) => tasks.find((t) => t.id === id)?.title ?? id
-  const selectedTask = taskId || tasks[0]?.id || ''
+  // Keep a draft pinned to the user's choice while polling for new tasks.
+  const creating = !taskId
+  const criteria = requirements
+    .split(/\r?\n/u)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const validCriteria =
+    criteria.length > 0 && criteria.length <= 12 && criteria.every((s) => s.length <= 500)
+  const confirmed = tasks.some((t) => t.id === taskId && t.confirmed)
+
   const agentType = agent || tools[0]?.agentType || ''
   const parents = jobs.filter((j) => j.status === 'running' && j.depth < 3)
   const key = (job: MailDispatch) => job.id + '/' + String(job.attempt)
@@ -69,7 +81,7 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
     !blocked &&
     !!prompt.trim() &&
     (!parentKey || !!parent) &&
-    tasks.some((t) => t.id === selectedTask) &&
+    (creating ? !!newTitle.trim() && validCriteria && prompt.trim().length <= 4000 : confirmed) &&
     tools.some((a) => a.agentType === agentType)
 
   async function perform(action: string, send: () => Promise<unknown>) {
@@ -88,14 +100,37 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
 
   function dispatch() {
     if (!canDispatch) return
+    if (
+      creating &&
+      !window.confirm(
+        '确认以下验收标准并加入收件箱？本次只排队，点击「开始执行」后才会调用 AI。\n\n' +
+          newTitle.trim() +
+          '\n' +
+          criteria.map((c) => '• ' + c).join('\n'),
+      )
+    )
+      return
     void perform('dispatch', async () => {
-      await post('mailDispatch', {
-        workspaceId,
-        taskId: selectedTask,
-        agentType,
-        prompt,
-        ...(parent ? { parentId: parent.id, parentAttempt: parent.attempt } : {}),
-      })
+      if (creating) {
+        await post('mailCreate', {
+          workspaceId,
+          title: newTitle.trim(),
+          worker: agentType,
+          instruction: prompt.trim(),
+          criteria,
+          confirm: true,
+        })
+        setNewTitle('')
+        setRequirements('')
+      } else {
+        await post('mailDispatch', {
+          workspaceId,
+          taskId,
+          agentType,
+          prompt,
+          ...(parent ? { parentId: parent.id, parentAttempt: parent.attempt } : {}),
+        })
+      }
       setPrompt('')
       setParentKey('')
     })
@@ -119,7 +154,7 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
       <div className="mail-scroll">
         {ready &&
           host.role === 'control' &&
-          (tasks.length && tools.length ? (
+          (tools.length ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault()
@@ -131,16 +166,21 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
                   派发任务
                   <select
                     aria-label="派发任务"
-                    value={selectedTask}
+                    value={taskId}
                     disabled={blocked}
-                    onChange={(e) => setTaskId(e.target.value)}
+                    onChange={(e) => {
+                      setTaskId(e.target.value)
+                      setParentKey('')
+                    }}
                   >
-                    {!tasks.some((t) => t.id === selectedTask) && (
-                      <option value={selectedTask}>任务已不可用</option>
+                    <option value="">新建任务</option>
+                    {!creating && !tasks.some((t) => t.id === taskId) && (
+                      <option value={taskId}>任务已不可用</option>
                     )}
                     {tasks.map((t) => (
-                      <option key={t.id} value={t.id}>
+                      <option key={t.id} value={t.id} disabled={!t.confirmed}>
                         {t.title}
+                        {!t.confirmed && ' · 验收标准未确认'}
                       </option>
                     ))}
                   </select>
@@ -166,7 +206,41 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
                   </select>
                 </label>
               </div>
-              {(parents.length > 0 || parentKey) && (
+              {creating && (
+                <>
+                  <label className="mail-field">
+                    任务名称
+                    <input
+                      required
+                      maxLength={160}
+                      disabled={blocked}
+                      value={newTitle}
+                      placeholder="例如，补充导出功能"
+                      onChange={(e) => setNewTitle(e.target.value)}
+                    />
+                  </label>
+                  <label className="mail-field">
+                    验收标准
+                    <textarea
+                      required
+                      rows={3}
+                      maxLength={6100}
+                      disabled={blocked}
+                      value={requirements}
+                      onChange={(e) => setRequirements(e.target.value)}
+                      placeholder="每行一条，例如，导出文件包含全部筛选结果"
+                    />
+                    <small className={requirements && !validCriteria ? 'error' : ''}>
+                      每行一条，最多 12 条，每条不超过 500 字。希望 AI
+                      自动拟定标准时，请使用上方的「任务」模式。
+                    </small>
+                  </label>
+                </>
+              )}
+              {!creating && !confirmed && (
+                <small className="error">任务已不可用或未确认验收标准，请重新选择。</small>
+              )}
+              {!creating && (parents.length > 0 || parentKey) && (
                 <select
                   aria-label="上级派发"
                   disabled={blocked}
@@ -187,7 +261,7 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
               <textarea
                 aria-label="任务说明"
                 rows={3}
-                maxLength={65536}
+                maxLength={creating ? 4000 : 65536}
                 placeholder="说明要完成的工作和交付内容…"
                 required
                 value={prompt}
@@ -195,9 +269,7 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
                 onChange={(e) => setPrompt(e.target.value)}
               />
               <div className="mail-controls">
-                <small>
-                  在桌面确认验收标准后即可执行。每次执行使用独立工作树，完成后自动评审。
-                </small>
+                <small>加入后等待手动执行。每次执行使用独立工作树，完成后自动评审。</small>
                 <button
                   type="submit"
                   data-action="mailDispatch"
@@ -210,9 +282,7 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
               </div>
             </form>
           ) : (
-            <p>
-              {tasks.length ? '当前主机没有可用的执行代理。' : '请先在桌面创建任务并确认验收标准。'}
-            </p>
+            <p>当前主机没有可用的执行工具，请打开「AI 工具设置」重新检测。</p>
           ))}
         {!ready && !issue && <p>正在读取收件箱…</p>}
         {ready && !jobs.length && <p>收件箱为空</p>}
@@ -224,6 +294,9 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
               parents.some((j) => j.id === job.parentId && j.attempt === job.parentAttempt))
           const method = retry ? 'mailRetry' : 'mailExecute'
           const { id, attempt } = job
+          const reviewer = reviewers[id] ?? ''
+          const available = !reviewer || tools.some((t) => t.agentType === reviewer)
+
           return (
             <section className="mail-item" key={id} data-mail={id}>
               <div className="mail-controls">
@@ -247,16 +320,49 @@ export default function Mailbox({ workspaceId, host, enabled }: Props) {
                   {job.panelId && <code>评审 {job.panelId}</code>}
                 </details>
                 {host.role === 'control' && (job.status === 'queued' || retry) && (
-                  <button
-                    type="button"
-                    data-action={method}
-                    disabled={blocked}
-                    onClick={() =>
-                      void perform(id, () => call(method, { workspaceId, id, attempt }))
-                    }
-                  >
-                    {pending === id ? '正在提交…' : retry ? '重新排队' : '开始执行'}
-                  </button>
+                  <div className="mail-execute">
+                    {!retry && (
+                      <label>
+                        评审工具
+                        <select
+                          disabled={blocked}
+                          value={reviewer}
+                          onChange={(e) => setReviewers({ ...reviewers, [id]: e.target.value })}
+                        >
+                          <option value="">使用主机默认设置</option>
+                          {!available && (
+                            <option disabled value={reviewer}>
+                              工具已不可用
+                            </option>
+                          )}
+                          {tools.map((t) => (
+                            <option key={t.agentType} value={t.agentType}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      data-action={method}
+                      disabled={blocked || (!retry && !available)}
+                      onClick={() =>
+                        void perform(id, () =>
+                          retry
+                            ? call('mailRetry', { workspaceId, id, attempt })
+                            : call('mailExecute', {
+                                workspaceId,
+                                id,
+                                attempt,
+                                ...(reviewer && { reviewers: [reviewer] }),
+                              }),
+                        )
+                      }
+                    >
+                      {pending === id ? '正在提交…' : retry ? '重新排队' : '开始执行'}
+                    </button>
+                  </div>
                 )}
               </div>
             </section>

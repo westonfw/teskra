@@ -99,6 +99,30 @@ function planningPrompt(spec: WebJobSpec) {
   ].join('\n\n')
 }
 
+// Both Web jobs and queued mailbox work go through the same Runtime
+// criteria lifecycle. Call inside the caller's submission transaction.
+export function createConfirmedTask(
+  runtime: TeskraRuntime,
+  workspaceId: string,
+  title: string,
+  description: string,
+  criteria: string[],
+) {
+  const taskId = unwrap(runtime.task.create({ workspaceId, title, description })).id
+  const setId = unwrap(runtime.criteria.createSet({ taskId })).set.id
+  for (const criterion of criteria)
+    unwrap(
+      runtime.criteria.addCriterion({
+        setId,
+        description: criterion,
+        required: true,
+        category: 'functional',
+      }),
+    )
+  unwrap(runtime.criteria.confirmSet({ setId }))
+  return { taskId, setId }
+}
+
 export function createWebJobs(
   runtime: TeskraRuntime,
   services: RuntimeServices,
@@ -250,18 +274,13 @@ export function createWebJobs(
             : [spec.goal, '总体要求', ...spec.criteria, '只负责以下子任务', p.instruction].join(
                 '\n',
               )
-        const taskId = unwrap(runtime.task.create({ workspaceId, title: p.title, description })).id
-        const setId = unwrap(runtime.criteria.createSet({ taskId })).set.id
-        for (const criterion of p.criteria)
-          unwrap(
-            runtime.criteria.addCriterion({
-              setId,
-              description: criterion,
-              required: true,
-              category: 'functional',
-            }),
-          )
-        unwrap(runtime.criteria.confirmSet({ setId }))
+        const { taskId, setId } = createConfirmedTask(
+          runtime,
+          workspaceId,
+          p.title,
+          description,
+          p.criteria,
+        )
         return { ...p, status: 'running', taskId, criteriaSetId: setId }
       }),
     }

@@ -93,3 +93,25 @@
     align-items: stretch;
   }
 }
+.mail-field,
+.mail-execute label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  min-width: 0;
+}
+.mail-field :is(input, textarea),
+.mail-execute select {
+  min-width: 0;
+  width: 100%;
+}
+.mail-execute {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+.mail-controls:has(.mail-execute) {
+  flex-wrap: wrap;
+}

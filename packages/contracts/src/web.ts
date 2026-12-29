@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { ipcIdSchema as id, ipcTextSchema as text, IPC_PATH_MAX } from './limits'
 import type { NativePage, NativeSession } from './native-session'
-import { webJobRequests, type WebJobResponses } from './web-jobs'
+import { webJobPartSchema, webJobRequests, type WebJobResponses } from './web-jobs'
 import { webProjectRequests, type WebProjectResponses } from './web-projects'
 
 import { mailDispatchInputSchema, type MailDispatch } from './mailbox'
@@ -27,6 +27,11 @@ export const webRequests = {
   ...webJobRequests,
   mailTasks: z.strictObject({ workspaceId: id }),
   mailList: z.strictObject({ workspaceId: id }),
+  mailCreate: webJobPartSchema.extend({
+    workspaceId: id,
+    operationId: id,
+    confirm: z.literal(true),
+  }),
   mailDispatch: mailDispatchInputSchema,
   mailRetry: z.strictObject(mail),
   mailExecute: z.strictObject({ ...mail, reviewers: z.array(id).min(1).max(4).optional() }),
@@ -107,7 +112,8 @@ export interface WebSnapshot {
   sessions: NativeSession[]
 }
 interface Responses extends WebJobResponses, WebProjectResponses {
-  mailTasks: { id: string; title: string }[]
+  mailTasks: { id: string; title: string; confirmed: boolean }[]
+  mailCreate: MailDispatch
   mailList: MailDispatch[]
   mailDispatch: MailDispatch
   mailRetry: MailDispatch
