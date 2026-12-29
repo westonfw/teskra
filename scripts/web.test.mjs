@@ -1,0 +1,49 @@
+import { URL } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { loadWebHost, parseWebArgs, startupMessage } from './web.mjs'
+
+describe('Web launcher startup diagnostics', () => {
+  const local = ['--workspace', 'git root']
+  const remote = [...local, '--origin', 'https://example.invalid:7331', '--bind', '0.0.0.0']
+
+  it('checks Node before importing the host and leaves help available', () => {
+    expect(parseWebArgs(['--help'], '26.0.0').help).toBe(true)
+    expect(() => parseWebArgs(local, '26.0.0')).toThrow(/26\.0\.0.*Node 22.*nvm use 22/)
+    expect(parseWebArgs(local, '22.0.0').workspace).toEqual(['git root'])
+  })
+
+  it('requires explicit nonempty workspaces and explains HTTPS configuration', () => {
+    expect(() => parseWebArgs([])).toThrow('--workspace')
+    expect(() => parseWebArgs([...local, '--workspace', ''])).toThrow('--workspace')
+    expect(() => parseWebArgs([...local, '--bind', '0.0.0.0'])).toThrow('HTTPS')
+    expect(() => parseWebArgs([...local, '--origin', 'http://127.0.0.1:0'])).toThrow('固定端口')
+    expect(() => parseWebArgs([...remote, '--cert', 'cert.pem'])).toThrow('--key')
+    expect(parseWebArgs([...remote, '--cert', 'cert.pem', '--key', 'key.pem']).bind).toBe('0.0.0.0')
+  })
+
+  it('offers the build command if Web assets are missing', async () => {
+    await expect(loadWebHost(new URL('./missing-build/', import.meta.url))).rejects.toThrow(
+      'npm run build:web',
+    )
+  })
+
+  it('reports startup failures without echoing arguments or external error text', () => {
+    for (const args of [
+      ['--unknown=private'],
+      [...local, '--origin', 'private'],
+      [...local, '--origin', 'https://private@example.invalid'],
+    ]) {
+      let message
+      try {
+        parseWebArgs(args)
+      } catch (error) {
+        message = startupMessage(error)
+      }
+      expect(message).toBeTruthy()
+      expect(message).not.toContain('private')
+    }
+    expect(startupMessage({ code: 'EADDRINUSE' })).toContain('--origin')
+    expect(startupMessage({ code: 'ERR_MODULE_NOT_FOUND' })).toContain('npm ci')
+    expect(startupMessage(new Error('private'))).not.toContain('private')
+  })
+})

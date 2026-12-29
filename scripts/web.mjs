@@ -1,10 +1,16 @@
-import { readFile } from 'node:fs/promises'
+import { access, readFile, stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, URL } from 'node:url'
 
-async function main() {
+const usage =
+  'npm run web -- --workspace <git-root> [--trust] [--origin https://host:port --bind address --cert cert.pem --key key.pem]'
+class SetupError extends Error {}
+
+export function parseWebArgs(args, version = process.versions.node) {
   const { values } = parseArgs({
+    args,
     options: {
       workspace: { type: 'string', multiple: true, default: [] },
       origin: { type: 'string', default: 'http://127.0.0.1:7331' },
@@ -15,24 +21,81 @@ async function main() {
       help: { type: 'boolean' },
     },
   })
-  if (values.help || !values.workspace.length) {
-    console.log(
-      'npm run web -- --workspace <git-root> [--trust] [--origin https://host:port --bind address --cert cert.pem --key key.pem]',
+  if (values.help) return values
+  if (!version.startsWith('22.')) {
+    throw new SetupError(
+      `当前为 Node ${version}，Web 宿主需要 Node 22。请先切换版本（使用 nvm 时运行 nvm install 22 和 nvm use 22），再运行 npm ci 和 npm run build:web。\n${usage}`,
     )
-    if (!values.help) process.exitCode = 1
-    return
   }
-  if (!!values.key !== !!values.cert) throw new Error('TLS configuration incomplete')
-  const { startWebHost, WebFault } = await import('../apps/desktop/out/server/host.mjs')
-  const tls = values.cert
-    ? { cert: await readFile(values.cert), key: await readFile(values.key) }
-    : undefined
+  if (!values.workspace.length || values.workspace.some((path) => !path.trim())) {
+    throw new SetupError(`请用 --workspace 指定已提交的 Git 仓库根目录。\n${usage}`)
+  }
+  const origin = new URL(values.origin)
+  if (origin.origin !== values.origin || !['http:', 'https:'].includes(origin.protocol)) {
+    throw new SetupError('请将 --origin 设为协议和主机（可带端口），不要附加路径、末尾斜杠或凭据。')
+  }
+  if (origin.port === '0') throw new SetupError('请在 --origin 中指定 1 至 65535 之间的固定端口。')
+  if (origin.protocol === 'https:') {
+    if (!values.cert || !values.key) throw new SetupError('HTTPS 需要同时指定 --cert 和 --key。')
+  } else if (
+    origin.hostname !== '127.0.0.1' ||
+    (values.bind ?? '127.0.0.1') !== '127.0.0.1' ||
+    values.cert ||
+    values.key
+  ) {
+    throw new SetupError(
+      'HTTP 仅支持 127.0.0.1。远程访问请指定 HTTPS 的 --origin、--cert 和 --key。',
+    )
+  }
+  return values
+}
+
+export async function loadWebHost(out = new URL('../apps/desktop/out/', import.meta.url)) {
+  const entry = new URL('server/host.mjs', out)
+  const assets = new URL('web/', out)
+  try {
+    await Promise.all([access(entry), access(new URL('web.html', assets))])
+  } catch {
+    throw new SetupError('找不到可读的 Web 服务或页面文件。请在项目根目录运行 npm run build:web。')
+  }
+  // better-sqlite3 loads its native binding lazily. Without this probe, a
+  // broken installation is reported as a TESKRA_HOME lock conflict.
+  try {
+    const requireHost = createRequire(entry)
+    requireHost('node-pty')
+    const Database = requireHost('better-sqlite3')
+    new Database(':memory:').close()
+  } catch {
+    throw new SetupError(
+      '无法加载 node-pty 或 better-sqlite3。请在 Node 22 下运行 npm ci 和 npm run build:web。',
+    )
+  }
+  return { ...(await import(entry.href)), assets: fileURLToPath(assets) }
+}
+
+async function main() {
+  const values = parseWebArgs(process.argv.slice(2))
+  if (values.help) return console.log(usage)
+  const { startWebHost, WebFault, assets } = await loadWebHost()
+  for (const path of values.workspace) {
+    const directory = await stat(path).catch(() => null)
+    if (!directory?.isDirectory())
+      throw new SetupError('无法访问 --workspace 目录，请检查路径和读取权限。')
+  }
+  let tls
+  if (values.cert) {
+    try {
+      tls = { cert: await readFile(values.cert), key: await readFile(values.key) }
+    } catch {
+      throw new SetupError('无法读取 --cert 或 --key，请检查证书和私钥的路径与权限。')
+    }
+  }
   let app
   try {
     app = await startWebHost({
       origin: values.origin,
       bind: values.bind,
-      assets: fileURLToPath(new URL('../apps/desktop/out/web/', import.meta.url)),
+      assets,
       tls,
       workspaces: values.workspace,
       trust: !!values.trust,
@@ -48,8 +111,10 @@ async function main() {
   const input = createInterface({ input: process.stdin })
   const issue = (role) => console.log(role, '单次配对码（5 分钟有效）', app.pair(role))
   console.log('Teskra Web', values.origin)
-  console.log('原生会话', app.agents.join(', ') || '不可用，请检查 CLI 版本。')
-  console.log('凭据库不可用。控制设备可以访问终端，仅向可信设备提供配对码。')
+  console.log('原生会话', app.agents.join(', ') || '未发现可用工具，请在网页查看检测结果。')
+  console.log(
+    'Web 凭据库不可用，AI 工具使用主机上的 CLI 登录状态。控制设备可以访问终端，仅向可信设备提供配对码。',
+  )
   console.log('可用命令 pair read | pair control | devices | revoke <id> | quit')
   issue('control')
   let stopping = false
@@ -73,7 +138,29 @@ async function main() {
   process.once('SIGINT', () => void stop())
   process.once('SIGTERM', () => void stop())
 }
-main().catch(() => {
-  console.error('无法启动 Web 宿主。请检查 Node 22 原生模块、构建、证书、监听端口及工作区参数。')
-  process.exitCode = 1
-})
+
+// Do not print arbitrary argv, URLs, certificate paths, or dependency errors.
+export function startupMessage(error) {
+  if (error instanceof SetupError) return error.message
+  const code = typeof error?.code === 'string' ? error.code : ''
+  if (code.startsWith('ERR_PARSE_ARGS_')) return `启动参数无效。\n${usage}`
+  if (code === 'ERR_INVALID_URL') return '无效的 --origin，例如 http://127.0.0.1:7331。'
+  if (code === 'EADDRINUSE')
+    return '监听端口已被占用，请关闭冲突的服务，或使用其他端口（如 --origin http://127.0.0.1:7332）。'
+  if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND')
+    return '无法监听 --bind 指定的地址，请检查主机网络配置。'
+  if (code === 'EACCES' || code === 'EPERM')
+    return '权限不足，请检查监听端口及 TESKRA_HOME 的读写权限。'
+  if (code.startsWith('ERR_OSSL_') || code.startsWith('ERR_SSL_'))
+    return '无法配置 HTTPS，请检查证书和私钥是否匹配、格式是否正确。'
+  if (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND')
+    return 'Web 宿主缺少依赖。请在 Node 22 下运行 npm ci 和 npm run build:web。'
+  return '无法启动 Web 宿主。请查阅 docs/web-host.md 并检查主机日志。'
+}
+
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  main().catch((error) => {
+    console.error(startupMessage(error))
+    process.exitCode = 1
+  })
+}
