@@ -18,7 +18,12 @@ const script = fileURLToPath(new URL('../../../../../tools/fake-agent.js', impor
 
 // Supply scenarios at launch because criterion IDs are allocated by the runtime.
 // The real CLI, PTY, handoff collector, Git operations and workflow still run.
-function installScenarios(root: string, plan?: WebJobPart[] | 'malformed') {
+type Scenario = 'malformed' | 'pass' | 'unknown' | 'missing' | 'fail' | 'integration-missing'
+function installScenarios(
+  root: string,
+  plan: WebJobPart[] | 'malformed' | undefined,
+  scenarioMode: Scenario,
+) {
   vi.spyOn(fakeAdapter, 'createFakeAgentAdapter').mockImplementation((options) =>
     createCliAgentAdapter({
       ...options,
@@ -37,6 +42,26 @@ function installScenarios(root: string, plan?: WebJobPart[] | 'malformed') {
             ? { args: ['--scenario', 'bad-handoff'] }
             : launch({ handoff: { type: 'analysis', summary: JSON.stringify(proposal) } })
         }
+        const testReport = {
+          commands: [
+            {
+              command: request.prompt?.includes('Second scope')
+                ? 'git show HEAD:second.txt'
+                : 'git show HEAD:result.txt',
+              exitCode: scenarioMode === 'fail' ? 1 : 0,
+              detail: 'Tested output ghp_fakeToken',
+            },
+          ],
+          uncovered: [],
+        }
+        if (request.prompt?.includes('你是团队负责人，当前独立工作树'))
+          return launch({
+            handoff: {
+              type: 'test',
+              summary: 'Combined result',
+              ...(scenarioMode !== 'integration-missing' && { testReport }),
+            },
+          })
         const targetRunId = request.environment?.['TESKRA_REVIEW_TARGET_RUN_ID']
         const scenario = targetRunId
           ? {
@@ -44,6 +69,13 @@ function installScenarios(root: string, plan?: WebJobPart[] | 'malformed') {
                 type: 'review',
                 summary: 'Checked result',
                 targetRunId,
+                ...(request.prompt?.includes('testVerification') && {
+                  testVerification: {
+                    runId: targetRunId,
+                    verdict: scenarioMode === 'unknown' ? 'unknown' : 'pass',
+                    reason: 'Checked current report',
+                  },
+                }),
                 findings: [],
                 criterionScores: Array.from(
                   (request.prompt ?? '').matchAll(/^- \[([^\]]+)\] /gm),
@@ -52,9 +84,19 @@ function installScenarios(root: string, plan?: WebJobPart[] | 'malformed') {
               },
             }
           : {
-              writeFile: 'result.txt',
+              writeFile: request.prompt?.includes('Second scope') ? 'second.txt' : 'result.txt',
               writeContents: 'isolated change\n',
-              handoff: { type: 'implementation', summary: 'Created result.txt' },
+              handoff: {
+                type: 'implementation',
+                summary: 'Created result.txt',
+                ...(request.prompt?.includes('testReport') &&
+                  scenarioMode !== 'missing' && {
+                    testReport:
+                      scenarioMode === 'malformed'
+                        ? { commands: [{ command: 'git show', exitCode: 1 }] }
+                        : testReport,
+                  }),
+              },
             }
         return launch(scenario)
       },
@@ -93,7 +135,11 @@ function client(origin: string) {
   }
 }
 
-async function fixture(mode: 'task' | 'team', plan?: WebJobPart[]) {
+async function fixture(
+  mode: 'task' | 'team',
+  plan?: WebJobPart[],
+  scenarioMode: Scenario = 'pass',
+) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'teskra-jobs-')))
   let host: Awaited<ReturnType<typeof startWebHost>> | undefined = undefined
   onTestFinished(async () => {
@@ -109,7 +155,7 @@ async function fixture(mode: 'task' | 'team', plan?: WebJobPart[]) {
   vi.stubEnv('HOME', root)
   vi.stubEnv('USERPROFILE', root)
   vi.stubEnv('TESKRA_HOME', home)
-  installScenarios(root, mode === 'team' ? (plan ?? 'malformed') : undefined)
+  installScenarios(root, plan ?? (mode === 'team' ? 'malformed' : undefined), scenarioMode)
   const commands = createCommandRunner()
   async function git(cwd: string, ...args: string[]) {
     const result = unwrap(await commands.run({ command: 'git', cwd, args, timeoutMs: 10000 }))
@@ -171,7 +217,7 @@ async function fixture(mode: 'task' | 'team', plan?: WebJobPart[]) {
         expect(jobs).toHaveLength(1)
         const job = jobs[0]!
         expect(job.id).toBe(id)
-        if (job.status !== 'planning' && job.status !== 'running') return job
+        if (!['planning', 'running', 'integrating'].includes(job.status)) return job
       },
       { timeout: 45000, interval: 150 },
     )
@@ -189,6 +235,12 @@ it('runs an idempotent isolated job and merges the reviewed diff only after conf
   expect(retry.id).toBe(first.id)
   await expect(post('jobCreate', { ...request, goal: 'Different intent' })).rejects.toThrow(/^400 /)
   const job = await settled(first.id, 'passed')
+  expect(await post('jobCreate', request)).toMatchObject({
+    id: first.id,
+    testStrategy: 'command',
+    testCommand: request.testCommand,
+    status: 'passed',
+  })
   expect(job.parts).toMatchObject([{ status: 'passed', worker: agent }])
   expect(job.parts[0]!.steps.filter((s) => s.status === 'completed').map((s) => s.nodeId)).toEqual(
     expect.arrayContaining(['implement', 'test-implement', 'review-implement', 'gate-implement']),
@@ -247,6 +299,7 @@ it('pauses after an invalid leader handoff and runs only the manually confirmed 
   await post('jobStart', start)
   await expect(post('jobStart', start)).rejects.toThrow(/^400 /)
   const job = await settled(draft.id, 'passed')
+  expect(job.integration).toBeUndefined()
   expect(job.parts).toMatchObject(start.parts.map((p) => ({ ...p, status: 'passed' })))
   for (const key of ['taskId', 'runId', 'branch'] as const) {
     expect(job.parts[0]![key]).toBeTruthy()
@@ -314,3 +367,177 @@ it('accepts cancellation during startup without letting a late completion overwr
   await expect(post('jobCancel', cancel)).rejects.toThrow(/^400 /)
   expect((await post('jobCreate', request)).parts[0]?.status).toBe('cancelled')
 }, 60000)
+
+const firstPart: WebJobPart = {
+  title: 'First',
+  instruction: 'Verify first scope',
+  criteria: ['AI suggested check'],
+  worker: agent,
+}
+function automatic(request: WebApi['jobCreate']['request']) {
+  const spec = { ...request }
+  delete spec.testCommand
+  return spec
+}
+
+it('defaults to autonomous checks and asks the worker for criteria without changing the goal', async () => {
+  const { post, request, settled } = await fixture('task', [firstPart])
+  const created = await post('jobCreate', { ...automatic(request), criteria: [] })
+  expect(created.status).toBe('planning')
+  const job = await settled(created.id, 'passed')
+  expect(job.testStrategy).toBe('auto')
+  expect(job.testCommand).toBeUndefined()
+  expect(job.criteria).toEqual(firstPart.criteria)
+  const part = job.parts[0]!
+  expect(part.instruction).toBe(request.goal)
+  expect(part.steps.map((s) => s.nodeId)).toEqual([
+    'implement',
+    'review-implement',
+    'gate-implement',
+  ])
+  expect(part.tests).toMatchObject([
+    {
+      round: 1,
+      outcome: 'passed',
+      commands: [
+        { command: 'git show HEAD:result.txt', exitCode: 0, detail: 'Tested output [redacted]' },
+      ],
+    },
+  ])
+  expect(
+    (await post('jobDetail', { workspaceId: job.workspaceId, id: job.id, index: 0 })).token,
+  ).toBeTruthy()
+}, 60000)
+
+it.each(['unknown', 'missing'] as const)(
+  'holds %s evidence for separate confirmation without forcing a merge',
+  async (scenario) => {
+    const { post, read, request, settled, main } = await fixture('task', undefined, scenario)
+    const { workspaceId, id } = await post('jobCreate', automatic(request))
+    const pending = await settled(id, 'needs_confirmation')
+    const part = { workspaceId, id, index: 0 }
+    const approval = { ...part, version: pending.version, confirm: true as const }
+    expect(pending.parts[0]?.tests).toMatchObject([{ outcome: 'unverified' }])
+    expect((await post('jobDetail', part)).token).toBeUndefined()
+    await expect(read('jobConfirmTests', approval)).rejects.toThrow(/^403 /)
+    await expect(post('jobConfirmTests', { ...approval, index: 4 })).rejects.toThrow(/^400 /)
+    const approved = await post('jobConfirmTests', approval)
+    expect(approved.status).toBe('passed')
+    expect(approved.parts[0]?.tests).toMatchObject([{ outcome: 'confirmed' }])
+    await expect(post('jobConfirmTests', approval)).rejects.toThrow(/^400 /)
+    expect((await post('jobDetail', part)).token).toBeTruthy()
+    expect(await main('log', '-1', '--format=%s')).toBe('base')
+  },
+  60000,
+)
+
+it.each(['fail', 'malformed'] as const)(
+  'never permits human confirmation to clear an explicit or malformed failure (%s)',
+  async (scenario) => {
+    const { post, request, settled } = await fixture('task', undefined, scenario)
+    const { workspaceId, id } = await post('jobCreate', automatic(request))
+    const failed = await settled(id, 'failed')
+    expect(failed.parts[0]?.tests).toMatchObject([{ outcome: 'failed' }])
+    await expect(
+      post('jobConfirmTests', {
+        workspaceId,
+        id,
+        index: 0,
+        version: failed.version,
+        confirm: true,
+      }),
+    ).rejects.toThrow(/^400 /)
+    expect((await post('jobDetail', { workspaceId, id, index: 0 })).token).toBeUndefined()
+  },
+  60000,
+)
+
+it('skip requires an explicit selection, omits shell execution and retains review', async () => {
+  const { post, request, settled } = await fixture('task')
+  for (const testStrategy of ['skip', 'auto'] as const)
+    await expect(post('jobCreate', { ...request, testStrategy })).rejects.toThrow(/^400 /)
+  await expect(
+    post('jobCreate', { ...automatic(request), testStrategy: 'command' }),
+  ).rejects.toThrow(/^400 /)
+  const { workspaceId, id } = await post('jobCreate', {
+    ...automatic(request),
+    testStrategy: 'skip',
+  })
+  const job = await settled(id, 'passed')
+  expect(job.parts[0]?.steps.map((s) => s.nodeId)).toEqual([
+    'implement',
+    'review-implement',
+    'gate-implement',
+  ])
+  const detail = await post('jobDetail', { workspaceId, id, index: 0 })
+  expect(detail.checks).toContainEqual(expect.objectContaining({ outcome: 'skipped' }))
+  expect(detail.token).toBeTruthy()
+}, 60000)
+
+it.each(['pass', 'integration-missing', 'skip', 'command'] as const)(
+  'checks the combined team changes before delivery (%s)',
+  async (scenario) => {
+    const parts = [firstPart, { ...firstPart, title: 'Second', instruction: 'Second scope' }]
+    const prepareOnly = scenario === 'skip' || scenario === 'command'
+    const { post, request, settled, main } = await fixture(
+      'team',
+      parts,
+      prepareOnly ? 'pass' : scenario,
+    )
+    const { workspaceId, id } = await post('jobCreate', {
+      ...automatic(request),
+      criteria: [],
+      ...(prepareOnly && { testStrategy: scenario }),
+      ...(scenario === 'command' && { testCommand: 'git status --short' }),
+    })
+    const draft = await settled(id, 'planned')
+    await post('jobStart', { workspaceId, id, version: draft.version, parts })
+    let job = await settled(
+      id,
+      scenario === 'integration-missing' ? 'needs_confirmation' : 'passed',
+    )
+    if (prepareOnly) expect(job.integration).toBeUndefined()
+    else expect(job.integration?.summary).toContain('Combined result')
+    expect(await main('log', '-1', '--format=%s')).toBe('base')
+    const first = { workspaceId, id, index: 0 }
+    if (scenario === 'integration-missing') {
+      expect((await post('jobDetail', first)).token).toBeUndefined()
+      job = await post('jobConfirmTests', {
+        ...first,
+        index: 4,
+        version: job.version,
+        confirm: true,
+      })
+      expect(job.integration?.outcome).toBe('confirmed')
+    }
+    const { token } = await post('jobDetail', first)
+    expect(token).toBeTruthy()
+    if (scenario !== 'integration-missing') {
+      const second = { ...first, index: 1 }
+      expect((await post('jobDetail', second)).token).toBeUndefined()
+      const partial = await post('jobMerge', {
+        ...first,
+        token: token!,
+        confirm: true,
+        version: job.version,
+      })
+      const last = await post('jobDetail', second)
+      expect(last.token).toBeTruthy()
+      expect(last.diff).toContain('second.txt')
+      expect(last.diff).not.toContain('result.txt')
+      const done = await post('jobMerge', {
+        ...second,
+        version: partial.version,
+        token: last.token!,
+        confirm: true,
+      })
+      expect(done.status).toBe('merged')
+      expect(await main('show', 'HEAD:result.txt')).toBe('isolated change')
+      expect(await main('show', 'HEAD:second.txt')).toBe('isolated change')
+    } else {
+      await main('commit', '--allow-empty', '-m', 'advance')
+      expect((await post('jobDetail', first)).token).toBeUndefined()
+    }
+  },
+  90000,
+)

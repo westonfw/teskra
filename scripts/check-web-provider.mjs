@@ -10,6 +10,7 @@ if (
     '--live',
     '--live-model',
     '--live-job',
+    '--live-auto',
     '--live-plan',
     '--controls',
     '--interrupt',
@@ -18,7 +19,7 @@ if (
   ].includes(mode)
 )
   throw new Error(
-    'Select an agent and --list, --inspect, --live, --live-model, --live-job, --live-plan, --browser, --browser-model, --controls or --interrupt.',
+    'Select an agent and --list, --inspect, --live, --live-model, --live-job, --live-auto, --live-plan, --browser, --browser-model, --controls or --interrupt.',
   )
 await runWebFixture(undefined, async ({ host, origin, root }) => {
   if (mode === '--browser' || mode === '--browser-model') {
@@ -120,31 +121,56 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
     console.log('Received valid plan. Cancelled before execution.')
     return
   }
-  if (mode === '--live-job') {
+  if (mode === '--live-job' || mode === '--live-auto') {
+    const auto = mode === '--live-auto'
     const scope = { workspaceId }
     let job = await post('jobCreate', {
       ...scope,
       operationId: randomUUID(),
       mode: 'task',
       goal: 'Create a plain text file named result.txt containing only the word demo. Do not change other project files. Follow the Teskra handoff protocol.',
-      criteria: ['result.txt contains only demo, ignoring the final newline.'],
-      testCommand: 'git show HEAD:result.txt',
+      ...(!auto && {
+        criteria: ['result.txt contains only demo, ignoring the final newline.'],
+        testCommand: 'git show HEAD:result.txt',
+      }),
       workers: [agentType],
       reviewers: [agentType],
       maxRounds: 1,
     })
     const deadline = Date.now() + 180000
     let previous = ''
-    while (job.status === 'running' && Date.now() < deadline) {
+    while (['planning', 'running'].includes(job.status) && Date.now() < deadline) {
       await delay(1500)
       job = (await post('jobList', scope))[0]
-      const progress = JSON.stringify(job.parts[0].steps.map((s) => [s.nodeId, s.status, s.note]))
+      const progress = JSON.stringify(
+        job.parts[0]?.steps.map((s) => [s.nodeId, s.status, s.note]) ?? job.status,
+      )
       if (progress !== previous) console.log(progress)
       previous = progress
     }
     const info = { ...scope, id: job.id, index: 0 }
-    if (job.status === 'running')
+    if (['planning', 'planned', 'running'].includes(job.status)) {
       await post('jobCancel', { ...scope, id: job.id, version: job.version })
+      throw new Error('Task did not complete. Last state ' + job.status)
+    }
+    if (auto) {
+      if (job.testStrategy !== 'auto' || !job.parts[0]?.criteria.length)
+        throw new Error('Missing AI-generated criteria or unexpected test strategy.')
+      const tests = job.parts[0].tests ?? []
+      console.log(
+        'Autonomous testing',
+        job.status,
+        tests.map((t) => [t.outcome, t.commands.length, t.uncovered.length]),
+      )
+      if (job.status === 'needs_confirmation') {
+        const unverified = await post('jobDetail', info)
+        if (unverified.token) throw new Error('Unverified tests authorized a merge.')
+        console.log('Evidence incomplete, manual confirmation required. Delivery blocked.')
+        return
+      }
+      if (!tests.length || tests[0].outcome !== 'passed' || !tests[0].commands.length)
+        throw new Error('Missing test evidence.')
+    }
     if (job.status !== 'passed')
       throw new Error('Task did not pass: ' + (job.parts[0].message ?? job.status))
     const preview = await post('jobDetail', info)

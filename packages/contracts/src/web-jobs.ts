@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ipcIdSchema as id } from './limits'
-import type { WorkflowStep } from './workflow'
+import { testStrategySchema, type WorkflowStep } from './workflow'
+import { agentTestReportSchema } from './handoff'
 
 const field = (size: number) => z.string().trim().min(1).max(size)
 const agents = z
@@ -20,11 +21,14 @@ export const webJobPlanSchema = z.array(webJobPartSchema).min(1).max(4)
 export const webJobSpecSchema = z.strictObject({
   mode: z.enum(['task', 'team']),
   goal: field(4000),
-  criteria,
+  criteria: z.array(field(500)).max(12).default([]),
   workers: agents,
   reviewers: agents,
   leader: id.optional(),
-  testCommand: field(1024).refine((s) => !s.includes('\0') && !/[\r\n]/u.test(s)),
+  testStrategy: testStrategySchema.optional(),
+  testCommand: field(1024)
+    .refine((s) => !s.includes('\0') && !/[\r\n]/u.test(s))
+    .optional(),
   maxRounds: z.int().min(1).max(3),
 })
 export type WebJobSpec = z.infer<typeof webJobSpecSchema>
@@ -35,18 +39,43 @@ const index = z.int().min(0).max(3)
 export const webJobRequests = {
   jobCreate: webJobSpecSchema
     .extend({ ...workspace, operationId: id })
+    .refine(
+      (s) =>
+        s.testStrategy === undefined ||
+        (s.testStrategy === 'command') === (s.testCommand !== undefined),
+    )
     .refine((s) => (s.mode === 'task' ? s.workers.length === 1 && !s.leader : !!s.leader)),
   jobList: z.strictObject(workspace),
   jobStart: z.strictObject({ ...mutation, parts: webJobPlanSchema }),
   jobCancel: z.strictObject(mutation),
+  jobConfirmTests: z.strictObject({
+    ...mutation,
+    index: z.int().min(0).max(4),
+    confirm: z.literal(true),
+  }),
   jobDetail: z.strictObject({ ...job, index }),
   jobMerge: z.strictObject({ ...mutation, index, token: id, confirm: z.literal(true) }),
 }
 export interface WebJobStep extends Pick<WorkflowStep, 'nodeId' | 'status' | 'iteration'> {
   note?: string
 }
+export const webJobTestSchema = agentTestReportSchema.extend({
+  round: z.int().min(1),
+  outcome: z.enum(['passed', 'failed', 'unverified', 'confirmed', 'skipped']),
+  summary: z.string(),
+})
+export type WebJobTest = z.infer<typeof webJobTestSchema>
 export interface WebJobItem extends WebJobPart {
-  status: 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'merged' | 'conflict'
+  tests?: WebJobTest[]
+  status:
+    | 'needs_confirmation'
+    | 'queued'
+    | 'running'
+    | 'passed'
+    | 'failed'
+    | 'cancelled'
+    | 'merged'
+    | 'conflict'
   taskId?: string
   runId?: string
   branch?: string
@@ -62,8 +91,18 @@ export interface WebJob extends WebJobSpec {
   createdAt: string
   updatedAt: string
   status:
-    'planning' | 'planned' | 'running' | 'passed' | 'failed' | 'cancelled' | 'merged' | 'conflict'
+    | 'integrating'
+    | 'needs_confirmation'
+    | 'planning'
+    | 'planned'
+    | 'running'
+    | 'passed'
+    | 'failed'
+    | 'cancelled'
+    | 'merged'
+    | 'conflict'
   message?: string
+  integration?: WebJobTest
   parts: WebJobItem[]
 }
 export interface WebJobDetail {
@@ -78,6 +117,7 @@ export interface WebJobResponses {
   jobCreate: WebJob
   jobList: WebJob[]
   jobStart: WebJob
+  jobConfirmTests: WebJob
   jobCancel: WebJob
   jobDetail: WebJobDetail
   jobMerge: WebJob

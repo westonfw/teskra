@@ -162,7 +162,10 @@ export function createWebReview(runtime: ReviewRuntime, services: ReviewServices
       requireWeb(message.length <= IPC_TEXT_MAX, '反馈内容过长。')
       return message
     },
-    async diff(tree: Worktree): Promise<WebApi['diff']['response']> {
+    async diff(
+      tree: Worktree,
+      commits?: { from: string; to: string },
+    ): Promise<WebApi['diff']['response']> {
       const { host, root } = await context(tree)
       const git = async (args: string[]) => {
         const result = unwrap(
@@ -197,6 +200,15 @@ export function createWebReview(runtime: ReviewRuntime, services: ReviewServices
         '--no-renames',
         '--ignore-submodules=all',
       ]
+      // Integration previews compare immutable, host-pinned commits. Never
+      // include the mutable checkout or load files named by either commit.
+      if (commits) {
+        requireWeb(
+          [commits.from, commits.to].every((ref) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(ref)),
+        )
+        const patch = await git([...diff, commits.from, commits.to, ...paths])
+        return { text: String(redactSecrets(patch)), preflight: [] }
+      }
       // A modified tracked file may have been replaced by a link since
       // checkout. Apply the same containment checks as the file viewer. A
       // deleted path has no working copy to read, only the original Git blob.

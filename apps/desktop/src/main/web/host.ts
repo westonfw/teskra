@@ -340,6 +340,9 @@ export async function startWebHost(options: HostOptions) {
         case 'jobCancel':
           authorize()
           return work.cancel(webRequests.jobCancel.parse(body))
+        case 'jobConfirmTests':
+          authorize()
+          return work.confirmTests(webRequests.jobConfirmTests.parse(body), authorize)
         case 'jobMerge':
           authorize()
           return work.merge(webRequests.jobMerge.parse(body), authorize)
