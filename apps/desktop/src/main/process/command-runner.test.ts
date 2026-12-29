@@ -59,6 +59,15 @@ describe('CommandRunner (TASK-012)', () => {
     expect(result.data.exitCode).toBe(3)
   })
 
+  it('uses an explicit child environment as a replacement, preserving inheritance by default', async () => {
+    const script = 'process.stdout.write([process.env.EXPLICIT, !!process.env.PATH].join("/"))'
+    const isolated = await run(runner, script, {
+      env: { EXPLICIT: 'child', SystemRoot: process.env['SystemRoot'] },
+    })
+    expect(isolated).toMatchObject({ ok: true, data: { stdout: 'child/false', exitCode: 0 } })
+    expect(await run(runner, script)).toMatchObject({ ok: true, data: { stdout: '/true' } })
+  })
+
   it('times out, really kills the process tree, and leaves no orphan', async () => {
     // Grandchild sleep in the same process group: the runner must kill the
     // whole group, not just the direct child (plan §150 orphan rule).

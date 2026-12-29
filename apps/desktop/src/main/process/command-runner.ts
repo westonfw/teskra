@@ -50,6 +50,8 @@ export interface CommandRequest {
   readonly command: string
   readonly args?: readonly string[]
   readonly cwd?: string | undefined
+  /** Main-process only. A complete child environment, never merged with host secrets. */
+  readonly env?: NodeJS.ProcessEnv
   /**
    * REQUIRED (plan §150): hard ceiling for the whole command. On expiry the
    * process tree is killed and the result is a COMMAND_TIMEOUT error.
@@ -301,6 +303,7 @@ export function createCommandRunner(deps: CommandRunnerDeps = {}): CommandRunner
               : [...(shim?.args ?? context.args)],
             {
               cwd: context.cwd,
+              ...(request.env === undefined ? {} : { env: request.env }),
               // POSIX: own process group so tree-kill can signal -pid.
               // Windows: process groups do not exist; taskkill /T instead.
               detached: hostPlatform !== 'win32',
