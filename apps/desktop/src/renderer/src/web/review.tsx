@@ -10,6 +10,7 @@ import type { NativeSession } from '@teskra/contracts'
 import { useEffect, useState } from 'react'
 import { call, errorMessage, operation, type ResponseOf } from './client'
 import { refresh } from './store'
+import './session-delivery.css'
 
 interface Props {
   session: NativeSession
@@ -149,24 +150,131 @@ function FileContents({
   )
 }
 
-function Changes({ diff }: { diff: ResponseOf<'diff'> }) {
+function Changes({ diff, session, enabled }: Props & { diff: ResponseOf<'diff'> }) {
+  const [preview, setPreview] = useState<ResponseOf<'sessionPreview'> | null>(null)
+  const [pending, setPending] = useState(false)
+  const [issue, setIssue] = useState('')
+  const [completed, setCompleted] = useState('')
+  const selection = {
+    workspaceId: session.workspaceId,
+    sessionId: session.id,
+    epoch: session.epoch,
+  }
+  const canDeliver = enabled && !session.direct && !session.merged && !completed
+  const idle = session.status === 'idle' && !session.queued
+  const pin = canDeliver && idle ? preview : null
+  const text = pin ? pin.patch : diff.text
+
+  async function deliver() {
+    if (!canDeliver || !idle || pending) return
+    if (
+      pin &&
+      !window.confirm(
+        '确认将 ' +
+          pin.branch +
+          ' 的提交 ' +
+          pin.revision.slice(0, 12) +
+          ' 快进合并到 ' +
+          pin.baseBranch +
+          '？\n将更新主工作区，合并后本会话仅供查看。',
+      )
+    )
+      return
+    setPending(true)
+    setIssue('')
+    try {
+      if (pin) {
+        const result = await call('sessionMerge', { ...selection, token: pin.token, confirm: true })
+        setCompleted(result.revision.slice(0, 12) + ' 已合并到 ' + result.baseBranch + '。')
+        setPreview(null)
+        refresh()
+      } else {
+        setPreview(await call('sessionPreview', selection))
+      }
+    } catch (error) {
+      setIssue(errorMessage(error))
+      setPreview(null)
+      refresh()
+    } finally {
+      setPending(false)
+    }
+  }
+
   return (
     <div className="changes" tabIndex={0} aria-label="代码变更">
-      <details open className="preflight">
-        <summary>合并预检</summary>
-        {diff.preflight.length ? (
-          <ul>
-            {diff.preflight.map((item, i) => (
-              <li key={i}>{item}</li>
-            ))}
-          </ul>
-        ) : (
-          <p>暂无预检结果</p>
-        )}
-      </details>
-      {diff.text ? (
+      {canDeliver && (
+        <section className="session-delivery" aria-label="合并会话">
+          {pin ? (
+            <>
+              <b>快进合并预览</b>
+              <div>
+                来源{' '}
+                <code>
+                  {pin.branch} · {pin.revision.slice(0, 12)}
+                </code>
+              </div>
+              <div>
+                目标{' '}
+                <code>
+                  {pin.baseBranch} · {pin.base.slice(0, 12)}
+                </code>
+              </div>
+              <p>
+                预览已过滤敏感内容，合并将包含全部提交。此操作不会自动测试或推送。预览 5
+                分钟内有效。
+              </p>
+            </>
+          ) : (
+            <p>
+              {idle
+                ? '请先在会话工作树提交改动并释放终端，再预览要合入主工作区的提交。'
+                : '会话空闲且没有排队消息后，可预览合并。'}
+            </p>
+          )}
+          {issue && (
+            <p role="alert" className="error">
+              {issue}
+            </p>
+          )}
+          <div className="buttons">
+            {pin && (
+              <button disabled={pending} onClick={() => setPreview(null)}>
+                返回变更
+              </button>
+            )}
+            <button
+              className={pin ? 'primary' : ''}
+              disabled={!idle || pending}
+              data-action={pin ? 'sessionMerge' : 'sessionPreview'}
+              onClick={() => void deliver()}
+            >
+              {pin ? (pending ? '正在合并…' : '确认合并…') : pending ? '正在预检…' : '预览合并'}
+            </button>
+          </div>
+        </section>
+      )}
+      {completed && (
+        <p className="session-delivery" role="status">
+          {completed}
+        </p>
+      )}
+      {!pin && !completed && !session.merged && (
+        <details open className="preflight">
+          <summary>合并预检</summary>
+          {diff.preflight.length ? (
+            <ul>
+              {diff.preflight.map((item, i) => (
+                <li key={i}>{item}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>暂无预检结果</p>
+          )}
+        </details>
+      )}
+      {text ? (
         <pre>
-          {diff.text.split('\n').map((line, index) => {
+          {text.split('\n').map((line, index) => {
             const style =
               line.startsWith('diff --git ') || line.startsWith('@@')
                 ? 'hunk'
@@ -185,7 +293,7 @@ function Changes({ diff }: { diff: ResponseOf<'diff'> }) {
       ) : (
         <div className="empty">
           <CheckCircleOutlined />
-          未发现代码变更
+          {pin ? '没有可预览的文本变更，请在主机核对提交内容。' : '未发现代码变更'}
         </div>
       )}
     </div>
@@ -253,7 +361,12 @@ export default function Review({ mode, session, enabled }: Props & { mode: 'file
           {issue}
         </p>
       ) : diff ? (
-        <Changes diff={diff} />
+        <Changes
+          key={[session.id, session.epoch, session.seq].join('/')}
+          diff={diff}
+          session={session}
+          enabled={enabled}
+        />
       ) : file ? (
         file.text !== undefined ? (
           <FileContents file={file} path={path} enabled={enabled} session={session} />

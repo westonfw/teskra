@@ -132,10 +132,10 @@ export function createWebJobs(
   available: (agent: string) => boolean,
   tasks: Set<Promise<unknown>>,
   wake: () => void,
+  merging = new Set<string>(),
 ) {
   const repo = createWebJobRepository(services.db)
   const delivery = createJobDelivery(runtime, services, review)
-  const merging = new Set<string>()
   const active = new Map<string, Set<string>>()
   const integrations = new Map<string, AbortController>()
 

@@ -13,6 +13,9 @@ import { createMailbox } from '../native/mailbox'
 import { createWebProjects, projectTrees } from './projects'
 import { containsSecretValue } from '../redact'
 import { createWebJobs, createConfirmedTask } from './jobs'
+import { createSessionDelivery } from './session-delivery'
+import { createWebOperations, pendingApprovals } from './operations'
+import { createWebProfiles } from './profiles'
 import { createWebReview } from './review'
 import { createWebTerminals } from './terminal'
 import { createWebHttp } from './http'
@@ -134,6 +137,20 @@ export async function startWebHost(options: HostOptions) {
     const trees = projectTrees(services, sessions)
     const tty = (terminals = createWebTerminals(services, sessions))
     const review = createWebReview(runtime, services)
+    const operations = createWebOperations(runtime, sessions.workspace)
+    const profiles = createWebProfiles(
+      services,
+      runtime,
+      () => roots[0]?.runtime ?? ref,
+      sessions.list,
+      sessions.busy,
+      () => {
+        toolRevision++
+        wake()
+      },
+    )
+    const merging = new Set<string>()
+    const delivery = createSessionDelivery(runtime, services, sessions, review, wake, merging)
     const inbox = (mailbox = createMailbox(services.db, runtime, services.autoCommit))
     function gitWorkspace(id: string) {
       const root = sessions.workspace(id)
@@ -155,6 +172,7 @@ export async function startWebHost(options: HostOptions) {
       headless,
       tasks,
       () => http?.wakeJobs(),
+      merging,
     ))
     function busy(id: string) {
       return (
@@ -216,6 +234,10 @@ export async function startWebHost(options: HostOptions) {
       const config = unwrap(services.config.resolve()).config.agents
       const workspaces = projects.summary()
       const visible = new Set(workspaces.map((w) => w.id))
+      const visibleSessions = sessions
+        .list()
+        .filter((s) => visible.has(s.workspaceId))
+        .map(publicSession)
       return {
         version: 1,
         role,
@@ -245,10 +267,8 @@ export async function startWebHost(options: HostOptions) {
             isDefault: config.defaultAccountProfiles[p.agentId] === p.id,
             available: p.status === 'ready' || p.status === 'unknown',
           })),
-        sessions: sessions
-          .list()
-          .filter((s) => visible.has(s.workspaceId))
-          .map(publicSession),
+        sessions: visibleSessions,
+        pendingApprovals: pendingApprovals(runtime, visibleSessions),
       }
     }
     async function handle(
@@ -266,6 +286,20 @@ export async function startWebHost(options: HostOptions) {
         )
       }
       switch (method) {
+        case 'operations':
+          return operations(webRequests.operations.parse(body))
+        case 'profileList':
+          authorize()
+          return profiles.list(webRequests.profileList.parse(body).agentType, authorize)
+        case 'profileChange':
+          authorize()
+          return profiles.change(webRequests.profileChange.parse(body), authorize)
+        case 'sessionPreview':
+          authorize()
+          return delivery.preview(webRequests.sessionPreview.parse(body), authorize)
+        case 'sessionMerge':
+          authorize()
+          return delivery.merge(webRequests.sessionMerge.parse(body), authorize)
         case 'projectList': {
           const before = projects.summary()
           const result = await projects.list(device.role === 'control')
@@ -507,6 +541,14 @@ export async function startWebHost(options: HostOptions) {
       close,
       devices: http.devices,
       pair: http.pair,
+      pendingCount() {
+        requireWeb(!closed)
+        const visible = new Set(projects.summary().map((w) => w.id))
+        return pendingApprovals(
+          runtime,
+          sessions.list().filter((s) => visible.has(s.workspaceId)),
+        ).length
+      },
       revoke: http.revoke,
       get agentChecks() {
         return catalog.checks

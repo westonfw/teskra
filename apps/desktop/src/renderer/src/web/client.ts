@@ -38,7 +38,9 @@ export async function call<M extends Method>(
       signal: AbortSignal.any([
         active.signal,
         AbortSignal.timeout(
-          ['projectCreate', 'projectScan', 'projectAdd'].includes(method) ? 150000 : 30000,
+          ['projectCreate', 'projectScan', 'projectAdd', 'sessionMerge'].includes(method)
+            ? 150000
+            : 30000,
         ),
         ...(options.signal ? [options.signal] : []),
       ]),

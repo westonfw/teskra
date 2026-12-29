@@ -32,6 +32,7 @@ import './style.css'
 const Terminal = lazy(() => import('./terminal'))
 const Review = lazy(() => import('./review'))
 const Mailbox = lazy(() => import('./mailbox'))
+const Operations = lazy(() => import('./operations'))
 const Projects = lazy(() => import('./projects'))
 const Jobs = lazy(() => import('./jobs'))
 const modes = [
@@ -148,7 +149,7 @@ function Navigation({
 }: {
   host: WebSnapshot
   close: () => void
-  openPanel: (panel: 'settings' | 'advanced' | 'projects') => void
+  openPanel: (panel: 'settings' | 'advanced' | 'projects' | 'operations') => void
 }) {
   const { workspaceId, sessionId, issue } = useDesk()
   const [error, setError] = useState('')
@@ -237,6 +238,13 @@ function Navigation({
         ))}
       </div>
       <div className="nav-actions">
+        <button data-action="operations" onClick={() => openPanel('operations')}>
+          <CheckSquareOutlined />
+          待办与诊断
+          {!!host.pendingApprovals?.length && (
+            <b className="approval-count">{host.pendingApprovals.length}</b>
+          )}
+        </button>
         {host.role === 'control' && (
           <button data-action="settings" onClick={() => openPanel('settings')}>
             <SettingOutlined />
@@ -275,7 +283,9 @@ function Workspace({ host }: { host: WebSnapshot }) {
   const [menu, setMenu] = useState(false)
   const [requestedMode, setMode] = useState<Mode>('chat')
   const [requestedTab, setTab] = useState<Tab>('chat')
-  const [panel, setPanel] = useState<'settings' | 'advanced' | 'projects' | null>(null)
+  const [panel, setPanel] = useState<'settings' | 'advanced' | 'projects' | 'operations' | null>(
+    null,
+  )
   const [selection, setSelection] = useState<ToolChoice>()
   const workspace = host.workspaces.find((w) => w.id === workspaceId)
   const direct = workspace?.kind === 'folder'
@@ -327,6 +337,20 @@ function Workspace({ host }: { host: WebSnapshot }) {
   return (
     <div className="desk">
       <aside>{navigation}</aside>
+      {panel === 'operations' && (
+        <Suspense fallback={<Spin fullscreen />}>
+          <Operations
+            host={host}
+            workspaceId={workspaceId}
+            onClose={() => setPanel(null)}
+            onSelect={(id, sessionId) => {
+              choose(id, sessionId)
+              close()
+              setPanel(null)
+            }}
+          />
+        </Suspense>
+      )}
       {panel === 'projects' && (
         <Suspense fallback={<Spin fullscreen />}>
           <Projects
@@ -472,6 +496,11 @@ function Workspace({ host }: { host: WebSnapshot }) {
             <button onClick={refresh}>重新连接</button>
           </div>
         )}
+        {mode === 'chat' && chat?.session.merged && (
+          <div className="notice" role="status">
+            工作树已合并，此会话仅供查阅。请新建会话继续开发。
+          </div>
+        )}
         {direct && (
           <div className="notice" data-testid="directNotice" role="status">
             普通文件夹 · 直接修改主工作区，未做隔离。任务和团队模式需要 Git 仓库。
@@ -572,7 +601,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
           </div>
         ) : (
           <div key={chat.session.id} className={'surfaces ' + (tab !== 'chat' ? 'split' : '')}>
-            <Chat host={host} chat={chat} enabled={canWrite} />
+            <Chat host={host} chat={chat} enabled={canWrite && !chat.session.merged} />
             {mailbox}
             {tab !== 'chat' && tab !== 'mailbox' && (
               <Suspense
@@ -583,9 +612,14 @@ function Workspace({ host }: { host: WebSnapshot }) {
                 }
               >
                 {tab === 'terminal' ? (
-                  <Terminal sessionId={sessionId} enabled={canWrite} />
+                  <Terminal sessionId={sessionId} enabled={canWrite && !chat.session.merged} />
                 ) : (
-                  <Review key={tab} mode={tab} session={chat.session} enabled={canWrite} />
+                  <Review
+                    key={tab}
+                    mode={tab}
+                    session={chat.session}
+                    enabled={canWrite && !chat.session.merged}
+                  />
                 )}
               </Suspense>
             )}

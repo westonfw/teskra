@@ -1371,7 +1371,7 @@ export async function composeTeskraRuntime(
       list: (request) => worktreeManager.list(request),
       validate: (request) => worktreeManager.validate(request),
       preflight: (request) => mergePreflight.check(request),
-      merge: (request) => mergeService.merge(request),
+      merge: (request, pin) => mergeService.merge(request, pin),
       discard: (request) => worktreeManager.discard(request),
       archive: (request) => worktreeManager.archive(request),
       cleanup: (request) => worktreeManager.cleanup(request),

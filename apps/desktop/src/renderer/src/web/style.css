@@ -1116,3 +1116,11 @@ article p {
   color: #85e5cf;
   padding: 6px;
 }
+.left .approval-count {
+  margin-left: auto;
+  padding: 1px 8px;
+  background: #fcd196;
+  color: #493011;
+  border-radius: 12px;
+  font-size: 12px;
+}

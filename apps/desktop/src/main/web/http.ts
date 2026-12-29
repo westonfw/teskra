@@ -29,6 +29,7 @@ const MINUTE = 60_000
 const BODY_LIMIT = 512 * 1024
 const readMethods = new Set([
   'state',
+  'operations',
   'projectList',
   'projectTrees',
   'logout',
@@ -234,6 +235,7 @@ export function createWebHttp(options: WebOptions) {
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('X-Frame-Options', 'DENY')
+    res.setHeader('X-Teskra-Protocol', '1')
     res.setHeader('Cache-Control', 'no-store')
     const path = req.url ?? ''
     const peer = req.socket.remoteAddress

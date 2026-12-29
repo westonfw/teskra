@@ -3,7 +3,10 @@ import type { NativeSession, WebSnapshot, WebProviderInfo } from '@teskra/contra
 import { useEffect, useState } from 'react'
 import { call, errorMessage } from './client'
 
-export type ToolChoice = Pick<NativeSession, 'agentType' | 'accountProfileId' | 'model'>
+export type ToolChoice = Pick<NativeSession, 'agentType' | 'accountProfileId' | 'model'> & {
+  hostCli?: true
+}
+const HOST_CLI = '@host-cli'
 export function useToolPicker(
   host: WebSnapshot,
   workspaceId: string,
@@ -12,16 +15,19 @@ export function useToolPicker(
   initial?: ToolChoice,
 ) {
   const selected = initial?.agentType === agent ? initial : undefined
-  const [account, setAccount] = useState(selected?.accountProfileId ?? '')
+  const [account, setAccount] = useState(selected?.accountProfileId ?? (selected ? HOST_CLI : ''))
   const [model, setModel] = useState(selected?.model ?? '')
   const [probe, setProbe] = useState<{ key: string; info?: WebProviderInfo; error?: string }>()
   const [retry, setRetry] = useState(0)
   const profiles = host.profiles.filter((p) => p.agentType === agent)
   const defaultProfile = profiles.find((p) => p.isDefault)
   const available = host.agents.some((a) => a.agentType === agent)
-  const validAccount = account
-    ? profiles.some((p) => p.id === account && p.available)
-    : defaultProfile?.available !== false
+  const usingCli = account === HOST_CLI
+  // Pin the resolved picker target for both handshake and create. Older
+  // clients omitting both values still follow the host's per-tool default.
+  const chosen = usingCli ? undefined : account || defaultProfile?.id
+  const validAccount = usingCli || !chosen || profiles.some((p) => p.id === chosen && p.available)
+
   const canProbe = active && available && validAccount && host.role === 'control'
   const key = JSON.stringify([
     workspaceId,
@@ -50,7 +56,7 @@ export function useToolPicker(
       {
         workspaceId,
         agentType: agent,
-        ...(account ? { accountProfileId: account } : {}),
+        ...(chosen ? { accountProfileId: chosen } : { hostCli: true as const }),
         refresh: retry > 0,
       },
       { signal },
@@ -63,7 +69,7 @@ export function useToolPicker(
       },
     )
     return () => controller.abort()
-  }, [key, canProbe, workspaceId, agent, account, retry])
+  }, [key, canProbe, workspaceId, agent, chosen, retry])
 
   function changeAccount(next: string) {
     setAccount(next)
@@ -94,12 +100,13 @@ export function useToolPicker(
     status,
     hasModel,
     defaultProfile,
+    chosen,
     // Custom endpoints can work without an account login or a model catalog.
     usable: canProbe && hasModel && !!info && info.connected !== false,
     request: {
       workspaceId,
       agentType: agent,
-      ...(account ? { accountProfileId: account } : {}),
+      ...(chosen ? { accountProfileId: chosen } : { hostCli: true as const }),
       ...(model ? { model } : {}),
     },
     changeAccount,
@@ -116,14 +123,12 @@ export function AccountAndModel({ picker: p, disabled }: Props) {
       <label>
         执行账号
         <select
-          value={p.account}
+          value={p.chosen ?? HOST_CLI}
           disabled={disabled || !p.available}
           onChange={(e) => p.changeAccount(e.target.value)}
         >
-          <option value="">
-            {p.defaultProfile ? '默认 · ' + p.defaultProfile.name : '主机 CLI 配置'}
-          </option>
-          {p.account && !p.profiles.some((q) => q.id === p.account) && (
+          <option value={HOST_CLI}>主机 CLI 配置{!p.defaultProfile && ' · 默认'}</option>
+          {p.account && p.account !== HOST_CLI && !p.profiles.some((q) => q.id === p.account) && (
             <option value={p.account} disabled>
               账号不可用
             </option>
@@ -131,6 +136,7 @@ export function AccountAndModel({ picker: p, disabled }: Props) {
           {p.profiles.map((q) => (
             <option value={q.id} key={q.id} disabled={!q.available}>
               {q.name}
+              {q.isDefault && ' · 默认'}
               {!q.available && ' · 不可用'}
             </option>
           ))}

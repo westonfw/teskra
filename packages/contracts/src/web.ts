@@ -2,6 +2,13 @@ import { z } from 'zod'
 import { ipcIdSchema as id, ipcTextSchema as text, IPC_PATH_MAX } from './limits'
 import type { NativePage, NativeSession } from './native-session'
 import { webJobPartSchema, webJobRequests, type WebJobResponses } from './web-jobs'
+import { webDeliveryRequests, type WebDeliveryResponses } from './web-delivery'
+import { webProfileRequests, type WebProfileResponses } from './web-profiles'
+import {
+  webOperationRequests,
+  type WebOperationResponses,
+  type WebPendingApproval,
+} from './web-operations'
 import { webProjectRequests, type WebProjectResponses } from './web-projects'
 
 import { mailDispatchInputSchema, type MailDispatch } from './mailbox'
@@ -21,8 +28,12 @@ const selection = {
   workspaceId: id,
   agentType: id,
   accountProfileId: id.optional(),
+  hostCli: z.literal(true).optional(),
 }
 export const webRequests = {
+  ...webDeliveryRequests,
+  ...webProfileRequests,
+  ...webOperationRequests,
   ...webProjectRequests,
   ...webJobRequests,
   mailTasks: z.strictObject({ workspaceId: id }),
@@ -109,9 +120,16 @@ export interface WebSnapshot {
     isDefault: boolean
     available: boolean
   }[]
+  pendingApprovals?: WebPendingApproval[]
   sessions: NativeSession[]
 }
-interface Responses extends WebJobResponses, WebProjectResponses {
+interface Responses
+  extends
+    WebJobResponses,
+    WebProjectResponses,
+    WebDeliveryResponses,
+    WebProfileResponses,
+    WebOperationResponses {
   mailTasks: { id: string; title: string; confirmed: boolean }[]
   mailCreate: MailDispatch
   mailList: MailDispatch[]

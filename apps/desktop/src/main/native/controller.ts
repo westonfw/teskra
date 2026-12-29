@@ -52,6 +52,7 @@ export function createNativeController(
   const active = new Map<string, Active>()
   const creating = new Map<string, Promise<NativeSession>>()
   const terminals = new Set<string>()
+  const delivering = new Set<string>()
   const admissions = new Set<{ workspaceId: string; worktreeId: string | undefined }>()
   let stopping = false
   let retry: NodeJS.Timeout | undefined
@@ -126,7 +127,7 @@ export function createNativeController(
         found.runId === s.id &&
         found.isolation === 'worktree' &&
         !found.archivedAt &&
-        ['ready', 'dirty'].includes(found.state),
+        (s.merged ? found.state === 'merged' : ['ready', 'dirty'].includes(found.state)),
     )
     return found
   }
@@ -146,6 +147,7 @@ export function createNativeController(
     action: () => Promise<T>,
   ) {
     requireWeb(!stopping)
+    requireWeb(!worktreeId || !delivering.has(worktreeId), '工作树正在合并，请稍后再试。')
     const pending = { workspaceId, worktreeId }
     admissions.add(pending)
     try {
@@ -245,7 +247,7 @@ export function createNativeController(
     const { id, epoch } = s
     const root = workspace(s.workspaceId)
     const agent = target(s.agentType)
-    const bound = await bindAccount(services, root, agent, s.accountProfileId)
+    const bound = await bindAccount(services, root, agent, s.accountProfileId, !s.accountProfileId)
     verify(id, bound.identity)
     // Capacity may be held by another workspace for a long time. Do not
     // spawn Git probes while waiting, and recheck after async validation.
@@ -388,7 +390,7 @@ export function createNativeController(
     const agent = target(agentType)
     authorize()
     const initialFolder = input.direct ? await folderFingerprint(root) : undefined
-    const account = await bindAccount(services, root, agent, input.accountProfileId)
+    const account = await bindAccount(services, root, agent, input.accountProfileId, input.hostCli)
     authorize()
     async function start() {
       workspace(workspaceId)
@@ -454,7 +456,7 @@ export function createNativeController(
     creating.set(id, pending)
     try {
       const s = await pending
-      get(id)
+      requireWeb(!get(id).merged && !delivering.has(s.worktreeId), '该工作树正在合并或已合并。')
       authorize()
       verify(id, account.identity)
       requireWeb(
@@ -481,6 +483,7 @@ export function createNativeController(
         workspace(s.workspaceId),
         target(s.agentType),
         s.accountProfileId,
+        !s.accountProfileId,
       )
       if (s.direct) await directoryFingerprint(services, workspace(s.workspaceId), tree(s))
       authorize()
@@ -495,7 +498,13 @@ export function createNativeController(
     if (type === 'resume') {
       requireWeb(!terminalHeld(s) && !jobs.has(id))
       const root = workspace(s.workspaceId)
-      const account = await bindAccount(services, root, target(s.agentType), s.accountProfileId)
+      const account = await bindAccount(
+        services,
+        root,
+        target(s.agentType),
+        s.accountProfileId,
+        !s.accountProfileId,
+      )
       verify(id, account.identity)
       const digest = await checkGuard(services, store, s, root, tree(s), true)
       requireWeb(!terminalHeld(s) && !jobs.has(id))
@@ -542,6 +551,7 @@ export function createNativeController(
         workspace(input.workspaceId),
         agent,
         input.accountProfileId,
+        input.hostCli,
       )
       authorize()
       workspace(input.workspaceId)
@@ -557,7 +567,24 @@ export function createNativeController(
     async command(input: Command, authorize: () => void) {
       authorize()
       const s = get(input.sessionId)
+      requireWeb(!s.merged, '工作树已合并，请新建会话继续。')
       return admit(s.workspaceId, s.worktreeId, () => command(s, input, authorize))
+    },
+    // Hold the existing worktree admission across the last validation and
+    // Git write. Archiving, hiding, and terminal leases all consult busy().
+    async withDelivery<T>(s: NativeSession, action: () => Promise<T>) {
+      requireWeb(
+        !s.direct && !s.merged && !busy(s.workspaceId, s.worktreeId),
+        '工作树正在使用中，请先结束执行、排队消息或终端。',
+      )
+      return admit(s.workspaceId, s.worktreeId, async () => {
+        delivering.add(s.worktreeId)
+        try {
+          return await action()
+        } finally {
+          delivering.delete(s.worktreeId)
+        }
+      })
     },
     busy,
     busyTrees,
@@ -574,6 +601,7 @@ export function createNativeController(
     },
     async lockTerminal(session: NativeSession) {
       const s = get(session.id)
+      requireWeb(!s.merged, '工作树已合并，请新建会话继续。')
       const { id } = s
       const inUse = s.direct
         ? overlappingFolders(s.workspaceId).some((r) => busy(r.id))

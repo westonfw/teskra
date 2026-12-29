@@ -13,6 +13,7 @@ import { useState } from 'react'
 import { call, errorMessage, operation } from './client'
 import { choose, refresh, useDesk } from './store'
 import { describe } from './agent-checks'
+import { ProfilePanel } from './profiles'
 import { AccountAndModel, Connection, useToolPicker, type ToolChoice } from './tool-picker'
 
 const stateNames = {
@@ -138,6 +139,7 @@ function ToolDetails({
           {error}
         </div>
       )}
+      <ProfilePanel agentType={tool.agentType} enabled={!disabled} revision={host.toolRevision} />
       <details className="tool-path">
         <summary>配置可执行文件</summary>
         <p>

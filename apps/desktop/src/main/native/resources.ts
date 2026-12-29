@@ -82,14 +82,14 @@ export async function discoverAgents(
 function accountError(code: string) {
   switch (code) {
     case 'ACCOUNT_PROFILE_NOT_READY':
-      return '账号需要重新登录，请在桌面端的账号设置中登录，或选择其他账号。'
+      return '请在「AI 工具设置」检查账号，或直接选用主机 CLI 配置。'
     case 'ACCOUNT_PROFILE_DISABLED':
-      return '账号已停用，请选择其他账号或在桌面端更改默认账号。'
+      return '账号已停用，请在「AI 工具设置」启用或更换账号。'
     case 'ACCOUNT_PROFILE_INCOMPATIBLE':
     case 'ACCOUNT_PROFILE_MISMATCH':
       return '账号与当前工具或工作区环境不匹配，请切换账号。'
     case 'ACCOUNT_PROFILE_NOT_FOUND':
-      return '找不到所选账号，请检查桌面端的默认账号设置。'
+      return '找不到所选账号，请在「AI 工具设置」检查默认账号。'
     default:
       return '无法读取执行账号，请检查主机上的账号配置。'
   }
@@ -104,22 +104,28 @@ export async function bindAccount(
   workspace: Pick<Workspace, 'id' | 'path' | 'runtime'>,
   target: AgentTarget,
   accountProfileId?: string,
+  hostCli = false,
 ) {
   const runtime = unwrap(services.runtimeFor(workspace.runtime))
   requireWeb(runtime.hostNative)
-  const selected = await services.accountProfileManager.resolve(
-    target.agentType,
-    workspace.runtime,
-    accountProfileId,
-  )
-  if (!selected.ok) throw new WebFault(accountError(selected.error.code))
-  const profile = selected.data
+  // An existing session with no profile was explicitly bound to the host
+  // CLI. A later change of default must never redirect that session.
+  requireWeb(!hostCli || !accountProfileId, '不能同时指定账号和主机 CLI 配置。')
+  const selected = hostCli
+    ? undefined
+    : await services.accountProfileManager.resolve(
+        target.agentType,
+        workspace.runtime,
+        accountProfileId,
+      )
+  if (selected && !selected.ok) throw new WebFault(accountError(selected.error.code))
+  const profile = selected?.data
   const env: Record<string, string> = {}
   if (profile) {
     const adapter = services.profileAdapters.get(target.agentType)
     requireWeb(
       adapter && profile.enabled && ['ready', 'unknown'].includes(profile.status),
-      '账号不可用，请在桌面检查登录状态和额度。',
+      '账号不可用，请在「AI 工具设置」检查账号状态和额度。',
     )
     Object.assign(env, unwrap(adapter.buildRuntimeProjection(profile, runtime)).env)
   }

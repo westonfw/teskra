@@ -20,6 +20,7 @@ import { choose, refresh, useDesk, type Conversation } from './store'
 import { AgentChecks } from './agent-checks'
 import { AccountAndModel, Connection, useToolPicker, type ToolChoice } from './tool-picker'
 import { toolLabel } from './tools-panel'
+import { SwitchAccount } from './profiles'
 
 interface ChatProps {
   host: WebSnapshot
@@ -418,6 +419,9 @@ export function Chat({ host, chat, enabled }: ChatProps & { chat: Conversation }
               />
               <div className="tools">
                 <small>{turnId ? '执行中' : status === 'paused' ? '已暂停' : 'Enter 发送'}</small>
+                {agent && !turnId && (
+                  <SwitchAccount host={host} session={session} enabled={!blocked} />
+                )}
                 {status === 'paused' && !turnId && (
                   <button
                     data-action="resume"

@@ -48,6 +48,8 @@ const projection = `
  SELECT s.id, s.workspace_id AS workspaceId, s.worktree_id AS worktreeId,
    s.task_id AS taskId, s.agent_type AS agentType, s.model, s.account_profile_id AS accountProfileId,
    s.provider_session_id AS providerSessionId, h.epoch, s.title, s.status, s.seq,
+   EXISTS(SELECT 1 FROM worktrees w WHERE w.id=s.worktree_id
+          AND w.workspace_id=s.workspace_id AND w.run_id=s.id AND w.state='merged') AS merged,
    t.id AS turnId, (SELECT COUNT(*) FROM native_operations o
        WHERE o.session_id=s.id AND o.status='queued') AS queued
  FROM native_sessions s CROSS JOIN native_session_host h
@@ -60,9 +62,10 @@ export function folderResource(workspaceId: string) {
 }
 
 function project(row: Record<string, unknown>): NativeSession {
-  const { accountProfileId, taskId, model, providerSessionId, ...fields } = row
+  const { accountProfileId, taskId, model, providerSessionId, merged, ...fields } = row
   return nativeSessionSchema.parse({
     ...fields,
+    ...(merged === 1 && { merged: true }),
     ...(row.worktreeId === folderResource(String(row.workspaceId)) && { direct: true }),
     accountProfileId: accountProfileId ?? undefined,
     taskId: taskId ?? undefined,

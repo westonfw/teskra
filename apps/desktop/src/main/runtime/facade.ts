@@ -476,7 +476,10 @@ export interface WorktreePort {
   list(request: WorktreeListRequest): Promise<IpcResult<readonly Worktree[]>>
   validate(request: WorktreeIdRequest): Promise<IpcResult<Worktree>>
   preflight(request: WorktreeIdRequest): Promise<IpcResult<MergePreflightResult>>
-  merge(request: WorktreeMergeRequest): Promise<IpcResult<WorktreeMergeResult>>
+  merge(
+    request: WorktreeMergeRequest,
+    pin?: import('../git/merge-service').PinnedMerge,
+  ): Promise<IpcResult<WorktreeMergeResult>>
   discard(request: WorktreeDiscardRequest): Promise<IpcResult<Worktree>>
   archive(request: WorktreeIdRequest): Promise<IpcResult<Worktree>>
   cleanup(request: WorktreeCleanupRequest): Promise<IpcResult<WorktreeCleanupResult>>

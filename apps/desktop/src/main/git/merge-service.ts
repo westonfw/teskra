@@ -71,8 +71,15 @@ const MERGE_BLOCKED_OPTIONS: readonly DecisionOption[] = [
   { id: 'cancel', label: 'Cancel' },
 ]
 
+/** Internal only. Browser and IPC requests cannot opt into this path or choose
+ * a revision. The host binds a confirmed preview to immutable commits. */
+export interface PinnedMerge {
+  readonly revision: string
+  readonly authorize: (tree: Worktree) => Promise<void>
+}
+
 export interface MergeService {
-  merge(request: WorktreeMergeRequest): Promise<IpcResult<WorktreeMergeResult>>
+  merge(request: WorktreeMergeRequest, pin?: PinnedMerge): Promise<IpcResult<WorktreeMergeResult>>
 }
 
 export interface MergeServiceDeps {
@@ -213,7 +220,7 @@ export function createMergeService(deps: MergeServiceDeps): MergeService {
   }
 
   const service: MergeService = {
-    async merge({ worktreeId, force }) {
+    async merge({ worktreeId, force }, pin) {
       const found = deps.worktrees.getById(worktreeId)
       if (!found.ok) return found
       if (found.data === null) {
@@ -230,6 +237,20 @@ export function createMergeService(deps: MergeServiceDeps): MergeService {
 
       const preflight = await deps.preflight.check({ worktreeId })
       if (!preflight.ok) return preflight
+      if (
+        pin &&
+        (preflight.data.status !== 'pass' ||
+          force ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(pin.revision))
+      ) {
+        // Never create a force-merge decision from a stale pinned preview.
+        return fail({
+          code: 'MERGE_BLOCKED',
+          message: 'Pinned merge preflight failed.',
+          retryable: true,
+          detail: 'Pinned merge requires a valid revision and passing preflight.',
+        })
+      }
       if (preflight.data.status === 'blocked') {
         const blockers = preflight.data.checks.flatMap((check) =>
           check.outcome === 'failed' && check.blocker !== undefined ? [check.blocker] : [],
@@ -285,71 +306,107 @@ export function createMergeService(deps: MergeServiceDeps): MergeService {
       const context = contextFor(worktree)
       if (!context.ok) return context
 
-      const merged = await git(
-        context.data,
-        'merge',
-        ['merge', '--no-edit', worktree.baseBranch],
-        context.data.worktreeCwd,
-        [0, 1],
-      )
-      if (!merged.ok) return merged
-
-      if (merged.data.exitCode !== 0) {
-        const mergeHead = await git(
+      if (pin) {
+        // The checked-out target must still match the preview after the
+        // asynchronous Runtime preflight. Never merge a mutable branch name,
+        // fetch, auto-stash, or fall back to a three-way merge here.
+        await pin.authorize(worktree)
+        const advanced = await git(
+          context.data,
+          'merge',
+          [
+            'merge',
+            '--ff-only',
+            '--no-autostash',
+            '--no-squash',
+            '--no-overwrite-ignore',
+            '--',
+            pin.revision,
+          ],
+          context.data.repoCwd,
+        )
+        if (!advanced.ok) return advanced
+        const head = await git(
           context.data,
           'rev-parse',
-          ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'],
+          ['rev-parse', '--verify', 'HEAD'],
+          context.data.repoCwd,
+        )
+        if (!head.ok) return head
+        if (head.data.stdout.trim() !== pin.revision)
+          return fail({
+            code: 'MERGE_BLOCKED',
+            message: 'Merge outcome requires verification.',
+            retryable: false,
+            detail: 'Target moved during a pinned merge.',
+          })
+      } else {
+        const merged = await git(
+          context.data,
+          'merge',
+          ['merge', '--no-edit', worktree.baseBranch],
           context.data.worktreeCwd,
           [0, 1],
         )
-        if (!mergeHead.ok) return mergeHead
-        if (mergeHead.data.exitCode !== 0) {
-          // Failed for a non-conflict reason; still no abort, no cleanup.
-          return commandFailed('merge', merged.data)
-        }
-        const unmerged = await git(
-          context.data,
-          'diff',
-          ['diff', '--name-only', '--diff-filter=U'],
-          context.data.worktreeCwd,
-        )
-        if (!unmerged.ok) return unmerged
-        const conflicts = unmerged.data.stdout.split('\n').filter((line) => line.length > 0)
+        if (!merged.ok) return merged
 
-        const conflicted = deps.worktrees.updateState(worktreeId, 'conflict', now())
-        if (!conflicted.ok) return conflicted
-        if (conflicted.data === null) {
-          return fail({
-            code: 'VALIDATION_FAILED',
-            message: `Worktree "${worktreeId}" was not found.`,
-            messageKey: 'errorMessage.worktreeNotFound',
-            params: { id: worktreeId },
-            retryable: false,
-            detail: `MergeService lost worktree id=${JSON.stringify(worktreeId)} mid-merge`,
+        if (merged.data.exitCode !== 0) {
+          const mergeHead = await git(
+            context.data,
+            'rev-parse',
+            ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'],
+            context.data.worktreeCwd,
+            [0, 1],
+          )
+          if (!mergeHead.ok) return mergeHead
+          if (mergeHead.data.exitCode !== 0) {
+            // Failed for a non-conflict reason; still no abort, no cleanup.
+            return commandFailed('merge', merged.data)
+          }
+          const unmerged = await git(
+            context.data,
+            'diff',
+            ['diff', '--name-only', '--diff-filter=U'],
+            context.data.worktreeCwd,
+          )
+          if (!unmerged.ok) return unmerged
+          const conflicts = unmerged.data.stdout.split('\n').filter((line) => line.length > 0)
+
+          const conflicted = deps.worktrees.updateState(worktreeId, 'conflict', now())
+          if (!conflicted.ok) return conflicted
+          if (conflicted.data === null) {
+            return fail({
+              code: 'VALIDATION_FAILED',
+              message: `Worktree "${worktreeId}" was not found.`,
+              messageKey: 'errorMessage.worktreeNotFound',
+              params: { id: worktreeId },
+              retryable: false,
+              detail: `MergeService lost worktree id=${JSON.stringify(worktreeId)} mid-merge`,
+            })
+          }
+          markConflict(conflicted.data, conflicts)
+          deps.events.emit('worktree.merge_conflict', {
+            worktreeId,
+            workspaceId: worktree.workspaceId,
+            runId: worktree.runId,
+            branch: worktree.branch,
+            baseBranch: worktree.baseBranch,
+            conflicts,
           })
+          deps.events.emit('git.changed', { workspaceId: worktree.workspaceId })
+          return {
+            ok: true,
+            data: { worktreeId, outcome: 'conflict', worktree: conflicted.data, conflicts },
+          }
         }
-        markConflict(conflicted.data, conflicts)
-        deps.events.emit('worktree.merge_conflict', {
-          worktreeId,
-          workspaceId: worktree.workspaceId,
-          runId: worktree.runId,
-          branch: worktree.branch,
-          baseBranch: worktree.baseBranch,
-          conflicts,
-        })
-        deps.events.emit('git.changed', { workspaceId: worktree.workspaceId })
-        return {
-          ok: true,
-          data: { worktreeId, outcome: 'conflict', worktree: conflicted.data, conflicts },
-        }
-      }
 
-      const advanced = await advanceBase(context.data, worktree)
-      if (!advanced.ok) {
-        // The in-worktree merge committed; only the base fast-forward failed.
-        // Nothing is torn down — the worktree/branch hold the merged result
-        // and a retry (or a manual fast-forward) completes the merge.
-        return advanced
+        const advanced = await advanceBase(context.data, worktree)
+        if (!advanced.ok) {
+          // The in-worktree merge committed; only the base fast-forward failed.
+          // Nothing is torn down — the worktree/branch hold the merged result
+          // and a retry (or a manual fast-forward) completes the merge.
+          return advanced
+        }
       }
 
       const done = deps.worktrees.update(worktreeId, { state: 'merged', mergedAt: now() }, now())
