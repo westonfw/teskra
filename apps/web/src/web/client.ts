@@ -44,6 +44,8 @@ export async function call<M extends Method>(
         AbortSignal.timeout(
           [
             'projectCreate',
+            'projectGitPreview',
+            'projectGitApply',
             'projectPickDirectory',
             'projectScan',
             'projectAdd',

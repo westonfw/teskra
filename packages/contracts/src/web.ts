@@ -10,7 +10,7 @@ import {
   type WebOperationResponses,
   type WebPendingApproval,
 } from './web-operations'
-import { webProjectRequests, type WebProjectResponses } from './web-projects'
+import { webProjectRequests, type WebProject, type WebProjectResponses } from './web-projects'
 
 import { mailDispatchInputSchema, type MailDispatch } from './mailbox'
 const mail = { workspaceId: id, id, attempt: z.int().positive() }
@@ -111,7 +111,8 @@ export interface WebSnapshot {
   credentialAvailable: boolean
   defaultAgent: string | null
   toolRevision: number
-  workspaces: { id: string; name: string; kind?: 'git' | 'folder'; ready?: boolean }[]
+  workspaces: (Pick<WebProject, 'id' | 'name'> &
+    Partial<Pick<WebProject, 'kind' | 'ready' | 'gitState'>>)[]
   agents: { agentType: string; name: string; canSteer: boolean }[]
   agentChecks: WebAgentCheck[]
   profiles: {

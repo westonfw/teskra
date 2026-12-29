@@ -107,10 +107,7 @@ async function gitMarker(path: string) {
   return git
 }
 
-// Also used immediately before launching a direct folder session. A previously
-// ordinary directory may have become part of a repository since registration.
-export async function verifyProjectFolder(input: string): Promise<void> {
-  const selected = await projectRoot(input)
+async function containingRepository(selected: string) {
   let path = selected
   for (;;) {
     const metadata = await gitMarker(path)
@@ -127,11 +124,19 @@ export async function verifyProjectFolder(input: string): Promise<void> {
           await dir.close()
         }
       }))
-    requireWeb(!metadata || emptyAncestor, '此目录位于 Git 仓库中，请选择仓库根目录。')
+    if (metadata && !emptyAncestor) return path
     const parent = dirname(path)
     if (parent === path) return
     path = parent
   }
+}
+
+// Recheck even previously accepted folders before launching a direct session.
+export async function verifyProjectFolder(input: string): Promise<void> {
+  requireWeb(
+    !(await containingRepository(await projectRoot(input))),
+    '此目录位于 Git 仓库中，请选择仓库根目录。',
+  )
 }
 
 function cloneUrl(input: string) {
@@ -157,7 +162,7 @@ function cloneUrl(input: string) {
 
 // Git 2.28 predates GIT_CONFIG_GLOBAL. Isolate HOME and XDG as well to avoid
 // host URL rewrites, credential helpers, hooks, filters and inherited GIT_*.
-function gitEnvironment(): NodeJS.ProcessEnv {
+export function gitEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: devNull,
@@ -186,19 +191,34 @@ function gitEnvironment(): NodeJS.ProcessEnv {
 
 type ProjectServices = Pick<RuntimeServices, 'commands' | 'runtimeFor'>
 
-async function git(services: ProjectServices, cwd: string, args: string[], timeoutMs = 10_000) {
+export async function git(
+  services: ProjectServices,
+  cwd: string,
+  args: string[],
+  timeoutMs = 10_000,
+  env?: NodeJS.ProcessEnv,
+) {
   const runtime = unwrap(services.runtimeFor(hostWorkspaceRef()))
   requireWeb(runtime.hostNative)
   const result = await services.commands.run({
     command: 'git',
     runtime,
     cwd,
-    env: gitEnvironment(),
+    env: { ...gitEnvironment(), ...env },
     timeoutMs,
-    args: ['-c', 'core.hooksPath=/dev/null', ...args],
+    args: ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
   })
   requireWeb(result.ok, 'Git 操作失败或超时，请检查执行主机的 Git 和网络。')
   return result.data
+}
+
+async function gitAvailable(services: ProjectServices, path: string) {
+  try {
+    return (await git(services, path, ['--version'], 5_000)).exitCode === 0
+  } catch (error) {
+    if (!(error instanceof WebFault)) throw error
+    return false
+  }
 }
 
 // Only for an exact, canonical host selection. Explicit --workspace also
@@ -211,18 +231,20 @@ export async function inspectSelectedGit(
     isAbsolute(path) && dirname(path) !== path && !!(await gitMarker(path)),
     '请选择 Git 仓库根目录。',
   )
-  const top = await git(services, path, ['rev-parse', '--show-toplevel'])
+  const project = { path, name: basename(path), kind: 'git' as const }
+  const top = await git(services, path, ['rev-parse', '--show-toplevel']).catch(async (error) => {
+    if (!(await gitAvailable(services, path))) return null
+    throw error
+  })
+  if (!top) return { ...project, ready: false, gitState: 'missing' }
   requireWeb(
     top.exitCode === 0 && relative(path, top.stdout.trimEnd()) === '',
     '无法确认 Git 仓库根目录，请在主机检查仓库。',
   )
   const head = await git(services, path, ['rev-parse', '--verify', '--abbrev-ref', 'HEAD'])
-  return {
-    path,
-    name: basename(path),
-    kind: 'git',
-    ready: head.exitCode === 0 && head.stdout.trim() !== 'HEAD',
-  }
+  if (head.exitCode !== 0) return { ...project, ready: false, gitState: 'unborn' }
+  if (head.stdout.trim() === 'HEAD') return { ...project, ready: false, gitState: 'detached' }
+  return { ...project, ready: true }
 }
 
 export function createProjectFiles(
@@ -268,14 +290,35 @@ export function createProjectFiles(
     return { path, ...(allowed(parent) ? { parent } : {}), entries, truncated }
   }
 
-  async function inspect(input: string): Promise<WebProjectCandidate> {
+  async function inspect(
+    input: string,
+    suggestParent = false,
+  ): Promise<WebProjectCandidate & { containing?: true }> {
     const { path, stat } = await locate(input)
     const metadata = await gitMarker(path)
     const name = basename(path)
     if (!metadata) {
-      await verifyProjectFolder(path)
+      const parent = await containingRepository(path)
+      if (parent) {
+        requireWeb(suggestParent && parent !== path, '此目录位于 Git 仓库中，请选择仓库根目录。')
+        requireWeb(
+          allowed(parent),
+          '此目录位于 Git 仓库中，请先授权所属仓库根目录，然后打开该仓库。',
+        )
+        const repository = await inspect(parent)
+        await locate(path, stat)
+        requireWeb(repository.kind === 'git', changed)
+        return { ...repository, containing: true }
+      }
+      const available = await gitAvailable(services, path)
       await locate(path, stat)
-      return { path, name, kind: 'folder', ready: false }
+      return {
+        path,
+        name,
+        kind: 'folder',
+        ready: false,
+        ...(!available && { gitState: 'missing' as const }),
+      }
     }
     requireWeb(
       metadata.isDirectory() && !(await marker(join(path, '.git', 'commondir'))),

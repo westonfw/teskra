@@ -7,7 +7,7 @@ const workspace = { workspaceId: id }
 const at = z.strictObject({ path })
 const kind = z.enum(['git', 'folder'])
 export const webProjectRequests = {
-  projectList: z.strictObject({}),
+  projectList: z.strictObject({ workspaceId: id.optional() }),
   projectPickDirectory: z.strictObject({}),
   projectGrant: z.discriminatedUnion('action', [
     z.strictObject({
@@ -20,6 +20,18 @@ export const webProjectRequests = {
   ]),
   projectBrowse: at,
   projectInspect: at,
+  projectGitPreview: z.strictObject(workspace),
+  projectGitApply: z.strictObject({
+    ...workspace,
+    token: z.string().regex(/^[a-f0-9]{64}$/),
+    confirm: z.literal(true),
+    selected: z
+      .array(z.int().min(0).max(511))
+      .max(512)
+      .refine((items) => new Set(items).size === items.length),
+    createIgnore: z.boolean(),
+    branch: z.string().min(1).max(255).optional(),
+  }),
   projectScan: at,
   projectAdd: z.strictObject({ paths: z.array(path).min(1).max(50), trust: z.literal(true) }),
   projectCreate: z
@@ -50,11 +62,23 @@ export interface WebProjectDirectory {
   entries: { name: string; path: string }[]
   truncated: boolean
 }
+export interface WebGitPreview {
+  path: string
+  state: 'folder' | 'unborn' | 'detached' | 'ready' | 'missing'
+  token: string
+  files: { path: string; size: number }[]
+  ignoreTemplate?: string
+  skipped: number
+  branch?: string
+  head?: string
+  branches: string[]
+}
 export interface WebProjectCandidate {
   path: string
   name: string
   kind: 'git' | 'folder'
   ready: boolean
+  gitState?: 'unborn' | 'detached' | 'missing'
 }
 export interface WebProject extends Omit<WebProjectCandidate, 'path'> {
   id: string
@@ -89,7 +113,9 @@ export interface WebProjectResponses {
   projectPickDirectory: string | null
   projectGrant: void
   projectBrowse: WebProjectDirectory
-  projectInspect: WebProjectCandidate
+  projectInspect: WebProjectCandidate & { containing?: true }
+  projectGitPreview: WebGitPreview
+  projectGitApply: void
   projectScan: WebProjectCandidate[]
   projectAdd: AddedProject[]
   projectCreate: AddedProject

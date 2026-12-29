@@ -1,0 +1,200 @@
+.git-setup {
+  --surface: #fff;
+  --soft: #f5f8fa;
+  --tint: #ecf7f5;
+  --alert: #a73337;
+  --inset: clamp(14px, 4vw, 22px);
+  width: min(570px, 100vw - 20px);
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 0;
+  border-radius: 15px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 18px 70px #1126343b;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.git-setup[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.git-setup::backdrop {
+  background: #10253273;
+}
+
+.git-setup header {
+  padding: var(--inset) var(--inset) 12px;
+  border-bottom: 1px solid var(--line);
+  max-height: 22dvh;
+  overflow: auto;
+}
+
+.git-setup h2 {
+  margin-bottom: 3px;
+  font-size: 18px;
+}
+
+.git-setup header bdi,
+.git-files small {
+  color: var(--quiet);
+  font-family: var(--mono);
+}
+
+.git-setup h2 .anticon,
+.git-setup summary {
+  color: var(--teal);
+}
+
+.git-setup fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 16px var(--inset);
+  border: 0;
+  overflow-y: auto;
+}
+
+.git-setup :is([role='alert'], label > span) {
+  color: var(--alert);
+}
+
+.git-setup fieldset > label {
+  display: grid;
+  gap: 6px;
+}
+
+.git-setup input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.git-ignore,
+.git-note {
+  background: var(--soft);
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+
+.git-ignore label,
+.git-files label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.git-ignore summary {
+  cursor: pointer;
+  margin: 4px 0 0 26px;
+  font-size: 13px;
+}
+
+.git-ignore pre {
+  padding: 8px;
+  margin-top: 8px;
+  overflow: auto;
+  max-height: 16dvh;
+  background: var(--surface);
+}
+
+.git-selection,
+.git-setup footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.git-selection {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.git-files {
+  max-height: clamp(135px, 27dvh, 260px);
+  overflow-y: auto;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  padding: 4px;
+}
+
+.git-files label {
+  font: 13px/1.5 var(--mono);
+  border-radius: 6px;
+  padding: 9px;
+}
+
+.git-files label:is(:hover, :focus-within, :has(:checked)) {
+  background: var(--tint);
+}
+
+.git-files bdi {
+  white-space: pre-wrap;
+}
+
+.git-note {
+  font-size: 13px;
+  background: var(--tint);
+}
+
+.git-setup footer {
+  padding: 12px var(--inset);
+  border-top: 1px solid var(--line);
+}
+
+.git-setup footer button:first-child {
+  margin-right: auto;
+}
+
+@media (max-width: 500px) {
+  .git-setup button {
+    padding-inline: 8px;
+    min-height: 40px;
+  }
+
+  .git-setup footer button:first-child span:last-child {
+    display: none;
+  }
+
+  .git-setup :is(select, input:not([type='checkbox'])) {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .git-setup {
+    color-scheme: dark;
+    --surface: #152531;
+    --soft: #203441;
+    --ink: #edf4f8;
+    --line: #39505d;
+    --quiet: #b4c4ce;
+    --teal: #7edac9;
+    --tint: #1b403e;
+    --alert: #ffaaa6;
+  }
+
+  .git-setup :is(button:not(.primary), select, input) {
+    background: var(--surface);
+    border-color: var(--line);
+  }
+
+  .git-setup button.primary {
+    background: #086f63;
+  }
+
+  .git-setup button:not(.primary):hover:enabled {
+    background: var(--tint);
+  }
+}

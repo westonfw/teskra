@@ -193,6 +193,31 @@ describe('host directory authorization', () => {
 })
 
 describe('Git project discovery and creation', () => {
+  it('reports a missing Git executable without hiding the direct folder option', async () => {
+    const missing = createProjectFiles(
+      {
+        ...services,
+        commands: {
+          async run() {
+            return { ok: false, error: { code: 'UNKNOWN', message: 'ENOENT', retryable: true } }
+          },
+        },
+      },
+      [root],
+    )
+    expect(await missing.inspect(root)).toMatchObject({
+      kind: 'folder',
+      ready: false,
+      gitState: 'missing',
+    })
+    await git(root, 'init', '--template=')
+    expect(await missing.inspect(root)).toMatchObject({
+      kind: 'git',
+      ready: false,
+      gitState: 'missing',
+    })
+  })
+
   it('retains explicitly selected linked worktrees under hidden ancestors', async () => {
     const source = await projects.create({ parent: root, name: 'source', kind: 'git' }, authorize)
     const path = join(root, '.hidden', 'worktree')
@@ -266,7 +291,7 @@ describe('Git project discovery and creation', () => {
       await git(path, 'init', '--template=')
     }
     expect(await projects.scan(root)).toEqual([
-      { path: visible, name: 'repo', kind: 'git', ready: false },
+      { path: visible, name: 'repo', kind: 'git', ready: false, gitState: 'unborn' },
     ])
   })
 })

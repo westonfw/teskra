@@ -473,6 +473,23 @@ aside,
 .notice button {
   margin-left: auto;
 }
+.folder-notice {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  line-height: 1.5;
+}
+.folder-notice strong {
+  display: block;
+}
+.folder-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.folder-actions button {
+  margin: 0;
+  padding-inline: 9px;
+}
 .tabs {
   gap: 20px;
 }

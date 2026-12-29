@@ -164,6 +164,7 @@
 
 .projects-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -276,6 +277,11 @@
   .projects-buttons,
   .projects-buttons button {
     flex: 1;
+  }
+
+  .projects-buttons button[data-action='projectGitSetup'] {
+    flex-basis: 100%;
+    order: -1;
   }
 
   .projects-buttons {

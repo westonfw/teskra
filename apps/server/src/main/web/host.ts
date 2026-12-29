@@ -326,8 +326,18 @@ export async function startWebHost(options: HostOptions) {
           return
         case 'projectList': {
           const before = projects.summary()
-          const result = await projects.list(device.role === 'control')
-          if (before.some((p) => !p.ready && result.projects.some((w) => w.id === p.id && w.ready)))
+          const { workspaceId } = webRequests.projectList.parse(body)
+          const result = await projects.list(device.role === 'control', workspaceId)
+          if (
+            result.projects.some(
+              (p) =>
+                !p.hidden &&
+                !p.unavailable &&
+                !before.some(
+                  (w) => w.id === p.id && p.ready === w.ready && p.gitState === w.gitState,
+                ),
+            )
+          )
             wake()
           return picker && device.role === 'control'
             ? { ...result, directoryPicker: picker.available }
@@ -340,7 +350,28 @@ export async function startWebHost(options: HostOptions) {
           return projects.files.browse(webRequests.projectBrowse.parse(body).path)
         case 'projectInspect':
           authorize()
-          return projects.files.inspect(webRequests.projectInspect.parse(body).path)
+          return projects.files.inspect(webRequests.projectInspect.parse(body).path, true)
+        case 'projectGitPreview': {
+          authorize()
+          const { workspaceId } = webRequests.projectGitPreview.parse(body)
+          const result = await projects.gitPreview(workspaceId, device.id, authorize)
+          wake()
+          return result
+        }
+        case 'projectGitApply':
+          authorize()
+          try {
+            await projects.gitApply(
+              webRequests.projectGitApply.parse(body),
+              device.id,
+              authorize,
+              busy,
+            )
+          } finally {
+            // Git initialization can succeed even if the first commit fails.
+            wake()
+          }
+          return
         case 'projectScan':
           authorize()
           return projects.files.scan(webRequests.projectScan.parse(body).path)

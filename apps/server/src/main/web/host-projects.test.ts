@@ -1,10 +1,22 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rename, rm, stat } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { FAKE_AGENT } from '@teskra/runtime/agents/definitions/fake'
-import { startWebHost } from './host'
+import { unwrap } from './common'
+import { createCommandRunner, startWebHost } from './host'
+import { gitEnvironment } from './project-files'
 import { client, loopbackOrigin } from './test-host-client'
 
 async function fixture() {
@@ -46,10 +58,217 @@ async function fixture() {
     const read = client(origin)
     const snapshot = await post('pair', { code: host.pair('control') })
     await read('pair', { code: host.pair('read') })
-    return { host, post, read, snapshot }
+    return { host, origin, post, read, snapshot }
   }
   return { parent, start, home, open }
 }
+
+async function git(cwd: string, ...args: string[]) {
+  const result = unwrap(
+    await createCommandRunner().run({
+      command: 'git',
+      args,
+      cwd,
+      env: gitEnvironment(),
+      timeoutMs: 10_000,
+    }),
+  )
+  expect(result.exitCode, result.stderr).toBe(0)
+  return result.stdout.trim()
+}
+
+it('Git setup previews without writing and commits only confirmed files under the same project ID', async () => {
+  const { parent, start, open } = await fixture()
+  const { post, read } = await start([], [parent])
+  const path = join(parent, 'demo')
+  await mkdir(join(path, 'node_modules'), { recursive: true })
+  await writeFile(join(path, 'node_modules', 'ignored.js'), 'dependency')
+  await mkdir(join(path, 'nested'))
+  await git(join(path, 'nested'), 'init', '--template=')
+  await writeFile(join(path, 'nested', 'private.txt'), 'another project')
+  const sibling = join(parent, 'sibling')
+  await mkdir(sibling)
+  await writeFile(join(sibling, 'outside.txt'), 'outside')
+  await symlink(sibling, join(path, 'link'), 'junction')
+  await writeFile(join(path, '.env'), 'PRIVATE=local')
+  await writeFile(join(path, 'draft.txt'), 'keep local')
+  await writeFile(join(path, 'app file.ts'), 'export default 1')
+  const [project] = await post('projectAdd', { paths: [path], trust: true })
+  const workspaceId = project!.id
+  await expect(read('projectGitPreview', { workspaceId })).rejects.toThrow(/^403 /)
+  const preview = await post('projectGitPreview', { workspaceId })
+  expect(preview.state).toBe('folder')
+  expect(preview.ignoreTemplate).toContain('node_modules')
+  const names = preview.files.map((file) => file.path)
+  expect(names.sort()).toEqual(['app file.ts', 'draft.txt'])
+  const apply = {
+    workspaceId,
+    token: preview.token,
+    confirm: true as const,
+    selected: [preview.files.findIndex((f) => f.path === 'app file.ts')],
+    createIgnore: true,
+  }
+  await expect(read('projectGitApply', apply)).rejects.toThrow(/^403 /)
+  await expect(post('projectGitApply', { ...apply, confirm: false } as never)).rejects.toThrow(
+    /^400 /,
+  )
+  await expect(stat(join(path, '.git'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(stat(join(path, '.gitignore'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await post('projectGitApply', apply)
+  expect(await git(path, 'symbolic-ref', '--short', 'HEAD')).toBe('main')
+  expect(await git(path, 'ls-tree', '-r', '--name-only', 'HEAD')).toBe('.gitignore\napp file.ts')
+  expect(await git(path, 'show', 'HEAD:app file.ts')).toBe('export default 1')
+  expect(await git(path, 'diff', '--cached', '--name-only')).toBe('')
+  expect(await readFile(join(path, 'draft.txt'), 'utf8')).toBe('keep local')
+  expect(await readFile(join(path, '.gitignore'), 'utf8')).toBe(preview.ignoreTemplate)
+  const ready = [{ id: workspaceId, kind: 'git', ready: true }]
+  expect((await read('state', {})).workspaces).toMatchObject(ready)
+  const next = await start()
+  expect(next.snapshot.workspaces).toMatchObject(ready)
+  const session = await next.post('create', {
+    workspaceId,
+    agentType: FAKE_AGENT.id,
+    operationId: randomUUID(),
+    title: 'isolated',
+    empty: true,
+  })
+  expect(await next.post('projectTrees', { workspaceId })).toMatchObject([
+    { sessionId: session.id, baseBranch: 'main' },
+  ])
+  expect(open).not.toHaveBeenCalled()
+}, 30000)
+
+it('Git setup rejects stale content, invalid selections, hidden projects and replaced directories', async () => {
+  const { parent, start } = await fixture()
+  const { post } = await start([], [parent])
+  const path = join(parent, 'plain')
+  const { id: workspaceId } = await post('projectCreate', {
+    parent,
+    name: 'plain',
+    kind: 'folder',
+    trust: true,
+  })
+  await writeFile(join(path, 'file.txt'), 'old')
+  const { token } = await post('projectGitPreview', { workspaceId })
+  const apply = { workspaceId, token, confirm: true as const, selected: [0], createIgnore: false }
+  await expect(post('projectGitApply', { ...apply, selected: [1] })).rejects.toThrow()
+  const current = await post('projectGitPreview', { workspaceId })
+  await writeFile(join(path, 'file.txt'), 'new')
+  await expect(post('projectGitApply', { ...apply, token: current.token })).rejects.toThrow()
+  await expect(stat(join(path, '.git'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await post('projectChange', { workspaceId, action: 'hide', confirm: true })
+  await expect(post('projectGitPreview', { workspaceId })).rejects.toThrow()
+  await post('projectChange', { workspaceId, action: 'restore', confirm: true })
+  const refreshed = await post('projectGitPreview', { workspaceId })
+  await rename(path, path + '-old')
+  await mkdir(path)
+  await writeFile(join(path, 'file.txt'), 'new')
+  await expect(post('projectGitApply', { ...apply, token: refreshed.token })).rejects.toThrow()
+  await expect(stat(join(path, '.git'))).rejects.toMatchObject({ code: 'ENOENT' })
+}, 30000)
+
+it('Git setup binds confirmation to the previewing controller and serializes simultaneous requests', async () => {
+  const { parent, start } = await fixture()
+  const { host, origin, post } = await start([], [parent])
+  const path = join(parent, '共享目录')
+  await mkdir(path)
+  await writeFile(join(path, '入口.ts'), 'export default 2')
+  const [project] = await post('projectAdd', { paths: [path], trust: true })
+  const workspaceId = project!.id
+  const second = client(origin)
+  await second('pair', { code: host.pair('control') })
+  const { token } = await post('projectGitPreview', { workspaceId })
+  const apply = { workspaceId, token, confirm: true as const, selected: [0], createIgnore: false }
+  await expect(second('projectGitApply', apply)).rejects.toThrow()
+  const { token: other } = await second('projectGitPreview', { workspaceId })
+  const results = await Promise.allSettled([
+    post('projectGitApply', apply),
+    second('projectGitApply', { ...apply, token: other }),
+  ])
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+  expect(await git(path, 'rev-list', '--count', 'HEAD')).toBe('1')
+  expect(await git(path, 'show', 'HEAD:入口.ts')).toBe('export default 2')
+  await expect(post('projectGitApply', apply)).rejects.toThrow()
+}, 30000)
+
+it('Git setup respects existing ignore rules, the unborn branch and staged work', async () => {
+  const { parent, start } = await fixture()
+  const path = join(parent, 'unborn')
+  await mkdir(path)
+  await git(path, 'init', '--template=', '-b', 'trunk')
+  await writeFile(join(path, '.gitignore'), 'local.txt\n')
+  await writeFile(join(path, 'local.txt'), 'local')
+  const { post } = await start([], [parent])
+  const [project] = await post('projectAdd', { paths: [path], trust: true })
+  const workspaceId = project!.id
+  const preview = await post('projectGitPreview', { workspaceId })
+  expect(preview).toMatchObject({
+    state: 'unborn',
+    branch: 'trunk',
+    files: [{ path: '.gitignore' }],
+  })
+  expect(preview.ignoreTemplate).toBeUndefined()
+  const apply = {
+    workspaceId,
+    token: preview.token,
+    confirm: true as const,
+    selected: [],
+    createIgnore: false,
+  }
+  await git(path, 'add', '--', '.gitignore')
+  await expect(post('projectGitApply', apply)).rejects.toThrow()
+  await expect(post('projectGitPreview', { workspaceId })).rejects.toThrow('暂存')
+  expect(await git(path, 'show', ':.gitignore')).toBe('local.txt')
+  await git(path, 'rm', '--cached', '--', '.gitignore')
+  const { token } = await post('projectGitPreview', { workspaceId })
+  await post('projectGitApply', { ...apply, token })
+  expect(await git(path, 'symbolic-ref', '--short', 'HEAD')).toBe('trunk')
+  expect(await git(path, 'ls-tree', '--name-only', 'HEAD')).toBe('')
+  expect(await readFile(join(path, '.gitignore'), 'utf8')).toBe('local.txt\n')
+}, 30000)
+
+it('Git setup recovers detached HEAD without a new commit and suggests only authorized repository roots', async () => {
+  const { parent, start } = await fixture()
+  const { post } = await start([], [parent])
+  const { id: workspaceId } = await post('projectCreate', {
+    parent,
+    name: 'repo',
+    kind: 'git',
+    trust: true,
+  })
+  const path = join(parent, 'repo')
+  const child = join(path, 'src')
+  await mkdir(child)
+  expect(await post('projectInspect', { path: child })).toMatchObject({
+    containing: true,
+    path,
+    kind: 'git',
+  })
+  await expect(post('projectAdd', { paths: [child], trust: true })).rejects.toThrow()
+  const head = await git(path, 'rev-parse', 'HEAD')
+  for (const branch of ['recovered', 'main']) {
+    await git(path, 'checkout', '--detach', 'HEAD')
+    expect((await post('projectList', { workspaceId })).projects).toMatchObject([
+      { id: workspaceId, gitState: 'detached', ready: false },
+    ])
+    const preview = await post('projectGitPreview', { workspaceId })
+    expect(preview.state).toBe('detached')
+    expect(preview.branches).toContain('main')
+    await post('projectGitApply', {
+      workspaceId,
+      token: preview.token,
+      confirm: true,
+      selected: [],
+      createIgnore: false,
+      branch,
+    })
+    expect(await git(path, 'symbolic-ref', '--short', 'HEAD')).toBe(branch)
+    expect(await git(path, 'rev-parse', 'HEAD')).toBe(head)
+    expect((await post('state', {})).workspaces).toMatchObject([{ id: workspaceId, ready: true }])
+  }
+  const restricted = await start([], [child])
+  await expect(restricted.post('projectInspect', { path: child })).rejects.toThrow()
+}, 30000)
 
 it('starts empty, restricts browsing and imports a batch atomically after a console grant', async () => {
   const { parent, home, start } = await fixture()

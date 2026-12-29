@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { lstatSync, realpathSync, readFileSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
+import { mkdir, realpath, rmdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type {
   WebApi,
+  WebGitPreview,
   WebProject,
   WebProjectCandidate,
   WebProjectTree,
@@ -18,9 +19,18 @@ import { hostWorkspaceRef } from '@teskra/runtime/workspace/runtime'
 import { requireWeb, unwrap, WebFault } from './common'
 import { createProjectFiles, inspectSelectedGit } from './project-files'
 import { createProjectGrants } from './project-grants'
+import { applyGit, previewGit } from './git-setup'
 
 type Entry = { workspace: Workspace; project: WebProject; identity: string }
 const changed = '项目目录或信任状态已变化，请在主机核对后重新添加。'
+const preparing = '项目正在准备 Git，请稍后重试。'
+const stale = 'Git 预览已过期或项目内容已变化，请刷新后重新确认。'
+
+function updateStatus(project: WebProject, candidate: WebProjectCandidate) {
+  project.ready = candidate.ready
+  if (candidate.gitState) project.gitState = candidate.gitState
+  else delete project.gitState
+}
 
 // Pin both the directory and Git metadata. The synchronous check also runs in
 // the final admission step, after asynchronous discovery and before a DB write.
@@ -75,6 +85,10 @@ export async function createWebProjects(
   const ref = hostWorkspaceRef()
   const roots: Workspace[] = []
   const entries = new Map<string, Entry>()
+  const writing = new Set<string>()
+  const initializing = new Map<string, string>()
+  const locked = (path: string) =>
+    [...writing].some((root) => inside(root, path) || inside(path, root))
   const selected = new Set<string>()
   for (const path of options.workspaces) selected.add(await realpath(resolve(path)))
   const explicitRoots = options.projectRoots ?? []
@@ -102,7 +116,9 @@ export async function createWebProjects(
       w.trustLevel === 'trusted' &&
       record.workspace.path === w.path &&
       w.gitRoot === (record.project.kind === 'git' ? w.path : undefined) &&
-      identity(w.path, record.project.kind) === record.identity
+      (initializing.has(w.path)
+        ? identity(w.path, 'git') === initializing.get(w.path)
+        : identity(w.path, record.project.kind) === record.identity)
     )
   }
   function publish(entry: Entry) {
@@ -123,7 +139,8 @@ export async function createWebProjects(
   ) {
     const opened = repo.transaction(() => {
       const recent = unwrap(workspaces.list()).filter(local)
-      const result = candidates.map(({ path, kind, ready }) => {
+      const result = candidates.map(({ path, kind, ready, gitState }) => {
+        requireWeb(!locked(path), preparing)
         const key = identity(path, kind)
         requireWeb(key, changed)
         const gitRoot = kind === 'git' ? path : undefined
@@ -154,7 +171,15 @@ export async function createWebProjects(
         return {
           workspace: w,
           identity: key,
-          project: { id: w.id, name: w.name, path, kind, ready, hidden: false },
+          project: {
+            id: w.id,
+            name: w.name,
+            path,
+            kind,
+            ready,
+            ...(gitState && { gitState }),
+            hidden: false,
+          },
         }
       })
       checkCapacity(0)
@@ -186,7 +211,7 @@ export async function createWebProjects(
       requireWeb(valid(w))
       const candidate = await inspectSaved(entry)
       requireWeb(valid(w) && candidate.kind === project.kind)
-      project.ready = candidate.ready
+      updateStatus(project, candidate)
     } catch {
       project.unavailable = true
     }
@@ -213,30 +238,47 @@ export async function createWebProjects(
     return roots
       .filter((w) => currentProject(w.id))
       .map(({ id, name }) => {
-        const { kind, ready } = entries.get(id)!.project
-        return { id, name, kind, ready }
+        const { kind, ready, gitState } = entries.get(id)!.project
+        return { id, name, kind, ready, ...(gitState && { gitState }) }
       })
   }
-  async function list(control: boolean) {
+  async function list(
+    control: boolean,
+    selectedId?: string,
+  ): Promise<WebApi['projectList']['response']> {
     if (!control) return { roots: [], projects: summary().map((p) => ({ ...p, hidden: false })) }
-    // A user may have made the first commit since the initial import.
+    // Recheck pending repositories and the selection, including transient
+    // failures during startup. Never restore an identity that no longer matches.
+    const failed = new Set<string>()
     for (const entry of [...entries.values()]) {
       const { project, workspace } = entry
-      if (
-        project.kind !== 'git' ||
-        project.ready ||
+      const recheck =
         project.unavailable ||
-        !currentProject(workspace.id)
-      )
-        continue
+        project.gitState === 'missing' ||
+        (project.kind === 'git' && (!project.ready || workspace.id === selectedId))
+      if (!recheck || locked(workspace.path) || !currentProject(workspace.id)) continue
       try {
-        project.ready = (await inspectSaved(entry)).ready
+        const candidate = await inspectSaved(entry)
+        if (
+          locked(workspace.path) ||
+          entries.get(workspace.id) !== entry ||
+          !currentProject(workspace.id)
+        )
+          continue
+        requireWeb(candidate.kind === project.kind, changed)
+        updateStatus(project, candidate)
+        if (project.unavailable) {
+          delete project.unavailable
+          publish(entry)
+        }
       } catch {
-        project.unavailable = true
+        if (!locked(workspace.path)) failed.add(workspace.id)
       }
     }
     const projects = [...entries.values()].map(({ project, workspace }) => {
-      return currentProject(workspace.id) ? project : { ...project, unavailable: true }
+      return !failed.has(workspace.id) && currentProject(workspace.id)
+        ? project
+        : { ...project, unavailable: true }
     })
     return {
       roots: grants.filter(access.valid),
@@ -296,12 +338,14 @@ export async function createWebProjects(
       const candidate = await inspectSaved(entry)
       const current = unwrap(workspaces.getById(id))
       requireWeb(current && valid(current) && candidate.kind === project.kind, changed)
-      project.ready = candidate.ready
+      updateStatus(project, candidate)
       delete project.unavailable
     }
     authorize()
     requireWeb(entries.get(id) === entry)
+    requireWeb(!locked(workspace.path), preparing)
     requireWeb(!busy(id), '该项目仍有执行、排队消息或终端，请先结束后再操作。')
+    for (const [key, record] of previews) if (record.entry === entry) previews.delete(key)
     if (action === 'remove') {
       repo.remove(id)
       entries.delete(id)
@@ -311,6 +355,143 @@ export async function createWebProjects(
       repo.hide(id, action === 'hide')
       project.hidden = action === 'hide'
       publish(entry)
+    }
+  }
+  // Keep only a short-lived digest on the host. File names supplied by a browser
+  // are never used to populate the index.
+  const previews = new Map<
+    string,
+    { entry: Entry; device: string; digest: string; until: number }
+  >()
+  function active(id: string) {
+    const entry = entries.get(id)
+    requireWeb(
+      entry && !entry.project.hidden && !entry.project.unavailable && currentProject(id),
+      changed,
+    )
+    return entry
+  }
+  async function inspectGit(entry: Entry, check: () => void) {
+    const candidate = await inspectSaved(entry)
+    check()
+    requireWeb(candidate.kind === entry.project.kind, changed)
+    updateStatus(entry.project, candidate)
+    const state = candidate.gitState ?? (candidate.ready ? 'ready' : 'folder')
+    const preview = await previewGit(services, entry.workspace.path, state)
+    check()
+    return preview
+  }
+  async function gitPreview(
+    id: string,
+    device: string,
+    authorize: () => void,
+  ): Promise<WebGitPreview> {
+    const entry = active(id)
+    const check = () => {
+      authorize()
+      requireWeb(active(id) === entry, changed)
+      requireWeb(!locked(entry.workspace.path), preparing)
+    }
+    check()
+    const result = await inspectGit(entry, check)
+    const token = randomBytes(32).toString('hex')
+    for (const [key, record] of previews) {
+      if (record.until <= Date.now() || (record.device === device && record.entry === entry))
+        previews.delete(key)
+    }
+    previews.set(token, { entry, device, digest: result.token, until: Date.now() + 10 * 60_000 })
+    return { ...result, token }
+  }
+  async function gitApply(
+    input: WebApi['projectGitApply']['request'],
+    device: string,
+    authorize: () => void,
+    busy: (id: string) => boolean,
+  ) {
+    const { workspaceId: id, token } = input
+    const entry = active(id)
+    const { path } = entry.workspace
+    const record = previews.get(token)
+    requireWeb(
+      record?.entry === entry && record.device === device && record.until > Date.now(),
+      stale,
+    )
+    previews.delete(token)
+    requireWeb(!locked(path), preparing)
+    for (const root of roots) {
+      if (!inside(path, root.path) && !inside(root.path, path)) continue
+      requireWeb(!busy(root.id), '当前项目或关联目录仍有执行、排队消息或终端，请先结束后再试。')
+      requireWeb(
+        root.id === id || root.gitRoot || !inside(path, root.path),
+        '此目录下还有已打开的普通文件夹项目，请先在项目管理中隐藏或移除子项目。',
+      )
+    }
+    const check = () => {
+      authorize()
+      requireWeb(active(id) === entry, changed)
+    }
+    // Pin .git before invoking Git, but keep direct mode until init succeeds.
+    // A later first-commit failure can then be retried as an unborn repository.
+    const initialize = async (init: () => Promise<string>) => {
+      check()
+      const metadata = join(path, '.git')
+      await mkdir(metadata).catch(() => {
+        throw new WebFault('无法创建 .git，请检查写入权限或重新预览。')
+      })
+      const key = identity(path, 'git')
+      requireWeb(
+        entry.project.kind === 'folder' &&
+          identity(path) === entry.identity &&
+          key &&
+          lstatSync(metadata).isDirectory(),
+        changed,
+      )
+      initializing.set(path, key)
+      try {
+        check()
+        await init()
+        check()
+      } catch (error) {
+        // Only an empty marker created here may be removed. Preserve partial
+        // Git metadata and concurrent writes for manual inspection.
+        if (identity(path, 'git') === key) await rmdir(metadata).catch(() => undefined)
+        throw error
+      } finally {
+        initializing.delete(path)
+      }
+      const workspace = repo.transaction(() => {
+        const updated = unwrap(workspaces.update(id, { gitRoot: path }))
+        requireWeb(updated)
+        repo.save(id, 'git', key)
+        return updated
+      })
+      entry.identity = key
+      entry.workspace = workspace
+      entry.project = { ...entry.project, kind: 'git', ready: false, gitState: 'unborn' }
+      publish(entry)
+    }
+    writing.add(path)
+    try {
+      const preview = await inspectGit(entry, check)
+      requireWeb(
+        preview.token === record.digest && preview.state !== 'ready' && preview.state !== 'missing',
+        stale,
+      )
+      requireWeb(
+        input.selected.every((index) => index < preview.files.length) &&
+          (!input.createIgnore || preview.ignoreTemplate) &&
+          (preview.state === 'detached'
+            ? !!input.branch && !input.selected.length && !input.createIgnore
+            : input.branch === undefined),
+        '文件或分支选择无效，请重新预览。',
+      )
+      await applyGit(services, path, preview, input, check, initialize)
+      const candidate = await inspectSaved(entry)
+      check()
+      updateStatus(entry.project, candidate)
+      requireWeb(candidate.ready, 'Git 仓库尚未就绪，请刷新后核对。')
+    } finally {
+      writing.delete(path)
     }
   }
   return {
@@ -323,7 +504,9 @@ export async function createWebProjects(
     add,
     create,
     change,
-    valid,
+    gitPreview,
+    gitApply,
+    valid: (w: Workspace) => !locked(w.path) && valid(w),
   }
 }
 

@@ -23,6 +23,7 @@ import type { NativeSession, WebSnapshot } from '@teskra/contracts'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Chat, NewSession } from './chat'
+import { gitStatus } from './git-status'
 import { ToolsPanel } from './tools-panel'
 import type { ToolChoice } from './tool-picker'
 import { errorMessage } from './client'
@@ -34,6 +35,7 @@ const Review = lazy(() => import('./review'))
 const Mailbox = lazy(() => import('./mailbox'))
 const Operations = lazy(() => import('./operations'))
 const Projects = lazy(() => import('./projects'))
+const GitSetup = lazy(() => import('./git-setup'))
 const Jobs = lazy(() => import('./jobs'))
 const modes = [
   ['chat', '会话', 'modeChat', <MessageOutlined key="chat" />],
@@ -278,10 +280,38 @@ function Navigation({
   )
 }
 
+type Project = WebSnapshot['workspaces'][number]
+
+function FolderNotice({ project, setup }: { project: Project; setup?: (() => void) | undefined }) {
+  const [collapsed, setCollapsed] = useState(false)
+  const { reason, action } = gitStatus(project)
+  return (
+    <div className="notice folder-notice" data-testid="directNotice" role="status">
+      <div>
+        {!collapsed && <strong>{reason}。启用 Git 后可使用隔离工作树、任务和团队模式。</strong>}
+        当前会话会直接修改主工作区，未做隔离。
+      </div>
+      {setup && (
+        <div className="folder-actions">
+          <button data-action="gitSetup" className={collapsed ? '' : 'primary'} onClick={setup}>
+            <BranchesOutlined /> {action}
+          </button>
+          {!collapsed && (
+            <button data-action="continueDirect" onClick={() => setCollapsed(true)}>
+              继续直接使用
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Workspace({ host }: { host: WebSnapshot }) {
   const { workspaceId, sessionId, chat, issue } = useDesk()
   const [menu, setMenu] = useState(false)
   const [requestedMode, setMode] = useState<Mode>('chat')
+  const [setup, setSetup] = useState<{ project: Project; mode: Mode }>()
   const [requestedTab, setTab] = useState<Tab>('chat')
   const [panel, setPanel] = useState<'settings' | 'advanced' | 'projects' | 'operations' | null>(
     null,
@@ -298,6 +328,8 @@ function Workspace({ host }: { host: WebSnapshot }) {
       : requestedTab
   const session = chat?.session ?? host.sessions.find((s) => s.id === sessionId)
   const canWrite = host.role === 'control' && !issue
+  const guide =
+    workspace && canWrite ? () => setSetup({ project: workspace, mode: 'chat' }) : undefined
   const title = session?.title ?? (host.role === 'read' ? '只读工作区' : '新建会话')
   useEffect(() => {
     setTab('chat')
@@ -337,6 +369,25 @@ function Workspace({ host }: { host: WebSnapshot }) {
   return (
     <div className="desk">
       <aside>{navigation}</aside>
+      {setup && host.role === 'control' && (
+        <Suspense fallback={<Spin fullscreen />}>
+          <GitSetup
+            workspaceId={setup.project.id}
+            name={setup.project.name}
+            onClose={() => {
+              setSetup(undefined)
+              refresh()
+            }}
+            onReady={() => {
+              choose(setup.project.id)
+              setTab('chat')
+              setMode(setup.mode)
+              setPanel(null)
+              setSetup(undefined)
+            }}
+          />
+        </Suspense>
+      )}
       {panel === 'operations' && (
         <Suspense fallback={<Spin fullscreen />}>
           <Operations
@@ -357,6 +408,7 @@ function Workspace({ host }: { host: WebSnapshot }) {
             host={host}
             workspaceId={workspaceId}
             onClose={() => setPanel(null)}
+            onSetup={(project) => setSetup({ project, mode: 'chat' })}
             onSelect={(id, sessionId) => {
               choose(id, sessionId ?? host.sessions.find((s) => s.workspaceId === id)?.id)
               close()
@@ -443,14 +495,19 @@ function Workspace({ host }: { host: WebSnapshot }) {
               </small>
             )}
           </div>
-          {git && (
+          {(git || (workspace && host.role === 'control')) && (
             <nav className="work-modes" aria-label="工作模式">
               {modes.map(([id, label, action, icon]) => (
                 <button
                   key={id}
                   data-action={action}
                   aria-pressed={mode === id}
-                  onClick={() => setMode(id)}
+                  disabled={!git && !canWrite && id !== 'chat'}
+                  onClick={() => {
+                    if (workspace && !git && id !== 'chat')
+                      setSetup({ project: workspace, mode: id })
+                    else setMode(id)
+                  }}
                 >
                   {icon}
                   {label}
@@ -501,9 +558,11 @@ function Workspace({ host }: { host: WebSnapshot }) {
             工作树已合并，此会话仅供查阅。请新建会话继续开发。
           </div>
         )}
-        {direct && (
-          <div className="notice" data-testid="directNotice" role="status">
-            普通文件夹 · 直接修改主工作区，未做隔离。任务和团队模式需要 Git 仓库。
+        {direct && <FolderNotice key={'folder-' + workspaceId} project={workspace} setup={guide} />}
+        {pendingGit && sessionId && (
+          <div className="notice" role="status">
+            {gitStatus(workspace).reason}
+            {guide && <button onClick={guide}>{gitStatus(workspace).action}</button>}
           </div>
         )}
         {workspace && mode === 'chat' && (
@@ -554,8 +613,14 @@ function Workspace({ host }: { host: WebSnapshot }) {
         ) : pendingGit && !sessionId ? (
           <div className="empty">
             <BranchesOutlined />
-            <h2>仓库还不能创建工作树</h2>
-            <p>请在主机完成首次提交并切换到命名分支，然后刷新项目列表。</p>
+            <h2>{gitStatus(workspace).reason}</h2>
+            {guide ? (
+              <button className="primary" data-action="gitSetup" onClick={guide}>
+                {gitStatus(workspace).action}
+              </button>
+            ) : (
+              <p>请等待控制设备完成 Git 设置。</p>
+            )}
             <button onClick={() => setPanel('projects')}>项目管理</button>
           </div>
         ) : mode !== 'chat' ? (

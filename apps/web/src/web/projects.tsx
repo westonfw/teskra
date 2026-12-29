@@ -15,6 +15,7 @@ import { Drawer } from 'antd'
 import type { WebProject, WebProjectCandidate, WebSnapshot } from '@teskra/contracts'
 import { useCallback, useEffect, useState } from 'react'
 import { call, errorMessage, operation } from './client'
+import { gitStatus } from './git-status'
 import { ProjectAccess, selectedRoot } from './project-access'
 import { refresh, useDesk } from './store'
 import './projects.css'
@@ -23,10 +24,12 @@ type Props = {
   host: WebSnapshot
   workspaceId: string
   onClose: () => void
+  onSetup: (project: WebProject) => void
   onSelect: (workspaceId: string, sessionId?: string) => void
 }
 
 type Actions = {
+  onSetup: Props['onSetup']
   onSelect: Props['onSelect']
   run: (label: string, task: () => Promise<void>) => void
   reload: () => void
@@ -70,7 +73,7 @@ const sections = [
 ] as const
 type Section = (typeof sections)[number][0]
 
-export default function Projects({ host, workspaceId, onClose, onSelect }: Props) {
+export default function Projects({ host, workspaceId, onClose, onSelect, onSetup }: Props) {
   const control = host.role === 'control'
   const issue = useDesk((s) => s.issue)
   const [section, setSection] = useState<Section>(
@@ -81,7 +84,10 @@ export default function Projects({ host, workspaceId, onClose, onSelect }: Props
   const [busy, setBusy] = useState('')
   const [failure, setFailure] = useState('')
   const catalog = useRead(
-    useCallback((signal: AbortSignal) => call('projectList', {}, { signal }), [revision, control]),
+    useCallback(
+      (signal: AbortSignal) => call('projectList', workspaceId ? { workspaceId } : {}, { signal }),
+      [revision, control, workspaceId],
+    ),
   )
   function reload() {
     setGrantNotice(undefined)
@@ -97,7 +103,7 @@ export default function Projects({ host, workspaceId, onClose, onSelect }: Props
       .catch((error) => setFailure(errorMessage(error)))
       .finally(() => setBusy(''))
   }
-  const actions = { onSelect, run, reload }
+  const actions = { onSelect, onSetup, run, reload }
   const projects = catalog.data?.projects.filter((p) => control || !p.hidden) ?? []
   return (
     <Drawer
@@ -188,8 +194,10 @@ export default function Projects({ host, workspaceId, onClose, onSelect }: Props
   )
 }
 
-function kindName(project: Pick<WebProject, 'kind' | 'ready'>) {
-  return project.kind === 'folder' ? '普通文件夹' : project.ready ? 'Git 仓库' : 'Git 仓库 · 未就绪'
+function kindName(project: WebProjectCandidate | WebProject) {
+  if (project.ready) return 'Git 仓库'
+  if (project.kind === 'folder' && !project.gitState) return '普通文件夹'
+  return gitStatus(project).reason
 }
 
 const changes = { hide: '隐藏', restore: '恢复', remove: '移除' } as const
@@ -198,6 +206,7 @@ function Catalog({
   workspaceId,
   control,
   onSelect,
+  onSetup,
   run,
   reload,
 }: Actions & {
@@ -268,6 +277,11 @@ function Catalog({
                   )}
                   {control && (
                     <>
+                      {!hidden && !project.unavailable && !project.ready && (
+                        <button data-action="projectGitSetup" onClick={() => onSetup(project)}>
+                          {gitStatus(project).action}
+                        </button>
+                      )}
                       {hidden ? (
                         <button
                           data-action="projectRestore"
@@ -417,9 +431,7 @@ function AddProject({
       </div>
       {mode === 'projectOpen' && (
         <>
-          <p>
-            可打开 Git 仓库或普通文件夹。普通文件夹仅支持直接会话，AI 工具会直接修改其中的文件。
-          </p>
+          <p>可打开 Git 仓库或普通文件夹。普通文件夹可直接对话，也可在打开后启用 Git。</p>
           <button
             className="primary"
             data-action="projectSubmit"
@@ -427,7 +439,7 @@ function AddProject({
             onClick={() =>
               run('正在检查并打开项目', async () => {
                 const project = await call('projectInspect', { path: target })
-                await add([project], onSelect)
+                await add([project], onSelect, project.containing)
               })
             }
           >
@@ -461,9 +473,16 @@ function AddProject({
 }
 
 const trust = '\n\nAI 工具可能读取项目配置、运行命令和修改文件。确认信任并向已配对设备开放？'
-async function add(projects: WebProjectCandidate[], onSelect: Props['onSelect']) {
+async function add(
+  projects: WebProjectCandidate[],
+  onSelect: Props['onSelect'],
+  containing = false,
+) {
   const names = projects.map((p) => kindName(p) + ' · ' + p.path).join('\n')
-  if (!window.confirm('将打开 ' + projects.length + ' 个项目' + trust + '\n\n' + names)) return
+  const title = containing
+    ? '所选目录位于 Git 仓库内，是否打开所属仓库？'
+    : '将打开 ' + projects.length + ' 个项目'
+  if (!window.confirm(title + trust + '\n\n' + names)) return
   const [first] = await call('projectAdd', { paths: projects.map((p) => p.path), trust: true })
   if (!first) throw new Error('没有添加项目，请刷新项目列表。')
   onSelect(first.id)
@@ -572,7 +591,7 @@ function NewProject({
         <p>
           {kind === 'git'
             ? '创建时生成一次空提交，可直接使用隔离工作树。'
-            : '普通文件夹仅支持直接会话，AI 工具会直接修改其中的文件。'}
+            : '可直接在原目录对话，也可稍后启用 Git 并选择首次提交的文件。'}
         </p>
       )}
       <button data-action="projectSubmit" disabled={disabled} className="primary">
@@ -687,13 +706,18 @@ function Trees({
           ))}
         </select>
       </label>
-      {project.kind === 'folder' ? (
-        <p>普通文件夹没有隔离工作树。请改选 Git 仓库。</p>
-      ) : (
-        <>
-          {!project.ready && (
-            <p>仓库未就绪，暂时无法新建工作树。请在主机检查分支和首次提交，然后刷新。</p>
+      {!project.ready && (
+        <div className="projects-row projects-hint">
+          <p>{gitStatus(project).reason}，暂时无法新建工作树。</p>
+          {host.role === 'control' && (
+            <button data-action="projectGitSetup" onClick={() => actions.onSetup(project)}>
+              {gitStatus(project).action}
+            </button>
           )}
+        </div>
+      )}
+      {project.kind === 'git' && (
+        <>
           {host.role === 'control' && project.ready && (
             <NewTree key={project.id} host={host} workspaceId={project.id} {...actions} />
           )}
