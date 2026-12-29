@@ -319,11 +319,38 @@ it('restores only provider process reservations and drops them at hibernation', 
   host.create(create)
   host.saveGuard(s, 1, JSON.stringify({ pid: 321, terminal: true, fingerprint: 'v' }))
   expect(host.recordedProcesses()).toEqual([])
+  expect(host.recordedProcesses(true)).toEqual([{ id: s, pid: 321 }])
   host.saveGuard(s, 1, JSON.stringify({ pid: 123, fingerprint: 'v' }))
   host.recover()
   expect(host.recordedProcesses()).toEqual([{ id: s, pid: 123 }])
   host.saveGuard(s, 2, JSON.stringify({ fingerprint: 'v' }))
   expect(host.recordedProcesses()).toEqual([])
+})
+
+it('binds direct execution only to a trusted ordinary folder, never to an orchestrated task', () => {
+  const host = createNativeSessionRepository(db)
+  const direct = {
+    id: s,
+    workspaceId: 'w',
+    agentType: 'agent',
+    title: 'Session',
+    identity: 'host/home',
+    worktreeId: 'folder:w',
+    direct: true as const,
+    fingerprint: '0'.repeat(64),
+  }
+  expect(() => host.create(direct)).toThrow('trusted')
+  db.exec("UPDATE workspaces SET trust_level='trusted' WHERE id='w'")
+  expect(() => host.create({ ...direct, worktreeId: 'folder:other' })).toThrow('trusted')
+  expect(() => host.create({ ...direct, taskId: 'task' })).toThrow('trusted')
+  expect(() => host.create({ ...direct, worktreeId: 'wt' })).toThrow('trusted')
+  expect(() => host.create({ ...direct, fingerprint: '' })).toThrow('folder binding')
+  const session = host.create(direct)
+  expect(session.direct).toBe(true)
+  host.enqueue(s, session.epoch, 'op', 'hello')
+  db.exec("UPDATE workspaces SET git_root='/a' WHERE id='w'")
+  expect(() => host.claim(s, session.epoch)).toThrow('trusted')
+  expect(host.get(s).queued).toBe(1)
 })
 
 it('closes withdrawn approvals immediately and checks deadlines even if timers are delayed', async () => {

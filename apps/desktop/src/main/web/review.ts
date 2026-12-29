@@ -3,7 +3,8 @@ import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { IPC_TEXT_MAX, type WebApi, type Worktree } from '@teskra/contracts'
+import { IPC_TEXT_MAX, type WebApi } from '@teskra/contracts'
+import { directoryFingerprint, type SessionDirectory } from '../native/resources'
 import { redactSecrets } from '../redact'
 import type { RuntimeServices } from '../runtime/compose'
 import type { TeskraRuntime } from '../runtime/facade'
@@ -45,7 +46,7 @@ async function locate(root: string, path: string) {
 }
 
 async function preview(
-  tree: Worktree,
+  tree: SessionDirectory,
   root: string,
   path: string,
 ): Promise<WebApi['files']['response']> {
@@ -123,22 +124,27 @@ type ReviewServices = Pick<RuntimeServices, 'commands' | 'runtimeFor'> & {
 }
 
 export function createWebReview(runtime: ReviewRuntime, services: ReviewServices) {
-  async function context(tree: Worktree) {
+  async function context(tree: SessionDirectory) {
     const ws = unwrap(services.repositories.workspaces.getById(tree.workspaceId))
     requireWeb(ws && ws.id === tree.workspaceId)
     const host = unwrap(services.runtimeFor(ws.runtime))
-    requireWeb(host.hostNative && isAbsolute(tree.path) && tree.isolation === 'worktree')
+    requireWeb(host.hostNative && isAbsolute(tree.path))
+    if (tree.isolation === 'direct') await directoryFingerprint(services, ws, tree)
+    else requireWeb(tree.isolation === 'worktree')
     const root = await realpath(tree.path)
     requireWeb(relative(resolve(tree.path), root) === '' && (await lstat(tree.path)).isDirectory())
     return { host, root }
   }
-  async function files(tree: Worktree, path: string) {
+  async function files(tree: SessionDirectory, path: string) {
     const { root } = await context(tree)
-    return preview(tree, root, path)
+    const result = await preview(tree, root, path)
+    if (tree.isolation === 'direct') await context(tree)
+    return result
   }
   return {
     files,
-    async feedback(tree: Worktree, input: WebApi['feedback']['request']) {
+    async feedback(tree: SessionDirectory, input: WebApi['feedback']['request']) {
+      requireWeb(tree.isolation !== 'direct', '普通文件夹不支持 Git 审查反馈，请直接在会话中说明。')
       const { text, version } = await files(tree, input.path)
       requireWeb(
         text !== undefined && version === input.version,
@@ -163,9 +169,10 @@ export function createWebReview(runtime: ReviewRuntime, services: ReviewServices
       return message
     },
     async diff(
-      tree: Worktree,
+      tree: SessionDirectory,
       commits?: { from: string; to: string },
     ): Promise<WebApi['diff']['response']> {
+      requireWeb(tree.isolation !== 'direct', '普通文件夹不支持 Git 变更对比。')
       const { host, root } = await context(tree)
       const git = async (args: string[]) => {
         const result = unwrap(

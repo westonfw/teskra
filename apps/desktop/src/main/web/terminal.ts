@@ -72,7 +72,8 @@ export function createWebTerminals(
     const lease = { device, cancelled: false }
     pending.set(id, lease)
     try {
-      await releases.get(id)
+      const releasing = releases.get(id)
+      if (releasing) await releasing
       const save = await controller.lockTerminal(s)
       const processId = 'web-terminal-' + randomUUID()
       try {

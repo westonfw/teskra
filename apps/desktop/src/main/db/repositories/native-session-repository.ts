@@ -28,7 +28,9 @@ type CreateSession = Pick<
   | 'model'
   | 'accountProfileId'
   | 'title'
-> & { identity: string }
+> & { identity: string; emptyOperationId?: string } & (
+    { direct: true; fingerprint: string } | { direct?: undefined }
+  )
 type Outcome = 'completed' | 'interrupted' | 'failed' | 'uncertain'
 type Delivery = 'accepted' | 'rejected' | 'uncertain'
 interface Receipt {
@@ -51,10 +53,17 @@ const projection = `
  FROM native_sessions s CROSS JOIN native_session_host h
  LEFT JOIN native_turns t ON t.session_id=s.id AND t.status='working'`
 
+// native_sessions.worktree_id is an opaque resource key. Folder sessions
+// share one key per workspace and never create a Git worktree record.
+export function folderResource(workspaceId: string) {
+  return 'folder:' + workspaceId
+}
+
 function project(row: Record<string, unknown>): NativeSession {
   const { accountProfileId, taskId, model, providerSessionId, ...fields } = row
   return nativeSessionSchema.parse({
     ...fields,
+    ...(row.worktreeId === folderResource(String(row.workspaceId)) && { direct: true }),
     accountProfileId: accountProfileId ?? undefined,
     taskId: taskId ?? undefined,
     model: model ?? undefined,
@@ -75,14 +84,19 @@ export function createNativeSessionRepository(db: Database.Database) {
     .pluck()
   let hostEpoch = epochStmt.get()
   const lookup = db.prepare<[string], Record<string, unknown>>(projection + ' WHERE s.id=?')
-  const list = db.prepare<[string], Record<string, unknown>>(
-    projection + ' WHERE s.workspace_id=? ORDER BY s.created_at DESC,s.id',
+  const list = db.prepare<[string, number], Record<string, unknown>>(
+    projection +
+      ` WHERE s.workspace_id=? AND (? OR NOT EXISTS (
+      SELECT 1 FROM worktrees w WHERE w.id=s.worktree_id AND w.archived_at IS NOT NULL
+    )) ORDER BY s.created_at DESC,s.id`,
   )
   const binding = db.prepare<[string], Binding>(
     'SELECT identity, pending_request_id AS pendingRequestId FROM native_sessions WHERE id=?',
   )
   const worktree = db.prepare(`SELECT 1 FROM worktrees WHERE id=? AND workspace_id=?
      AND state IN ('ready','dirty') AND archived_at IS NULL`)
+  const folder = db.prepare(`SELECT 1 FROM workspaces WHERE id=? AND git_root IS NULL
+     AND trust_level='trusted'`)
   const account = db.prepare(
     'SELECT 1 FROM agent_account_profiles WHERE id=? AND agent_id=? AND enabled=1',
   )
@@ -116,10 +130,20 @@ export function createNativeSessionRepository(db: Database.Database) {
     ensure(session.status === 'working' && session.turnId === turnId, 'Turn is no longer active.')
   }
   function checkResources(session: NativeSession | CreateSession) {
-    ensure(
-      worktree.get(session.worktreeId, session.workspaceId),
-      'Worktree is unavailable for this workspace.',
-    )
+    if (session.direct) {
+      ensure(
+        session.worktreeId === folderResource(session.workspaceId) &&
+          session.taskId === undefined &&
+          folder.get(session.workspaceId),
+        'Direct access requires a trusted non-Git folder without an orchestrated task.',
+      )
+    } else {
+      ensure(
+        !session.worktreeId.startsWith('folder:') &&
+          worktree.get(session.worktreeId, session.workspaceId),
+        'Worktree is unavailable for this workspace.',
+      )
+    }
     if (session.accountProfileId !== undefined)
       ensure(
         account.get(session.accountProfileId, session.agentType),
@@ -207,8 +231,8 @@ export function createNativeSessionRepository(db: Database.Database) {
 
   return {
     get,
-    list(workspaceId: string) {
-      return list.all(workspaceId).map(project)
+    list(workspaceId: string, includeArchived = true) {
+      return list.all(workspaceId, Number(includeArchived)).map(project)
     },
     read(id: string, after: number) {
       return read(id, after)
@@ -226,10 +250,15 @@ export function createNativeSessionRepository(db: Database.Database) {
                 .get(input.taskId, input.workspaceId),
               'Task does not belong to the workspace.',
             )
+          if (input.direct)
+            ensure(
+              input.emptyOperationId === undefined && /^[0-9a-f]{64}$/.test(input.fingerprint),
+              'Invalid folder binding.',
+            )
           db.prepare(
             `INSERT INTO native_sessions
-          (id,workspace_id,worktree_id,task_id,account_profile_id,agent_type,model,title,identity,status,created_at)
-          VALUES (?,?,?,?,?,?,?,?,?,'idle',?)`,
+          (id,workspace_id,worktree_id,task_id,account_profile_id,agent_type,model,title,identity,guard_json,status,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,'idle',?)`,
           ).run(
             input.id,
             input.workspaceId,
@@ -240,27 +269,45 @@ export function createNativeSessionRepository(db: Database.Database) {
             input.model ?? null,
             input.title,
             input.identity,
+            input.direct ? JSON.stringify({ fingerprint: input.fingerprint }) : null,
             nowIso(),
           )
+          if (input.emptyOperationId !== undefined) {
+            ipcIdSchema.parse(input.emptyOperationId)
+            record.run(
+              input.id,
+              input.emptyOperationId,
+              hostEpoch,
+              0,
+              'empty',
+              input.title,
+              null,
+              'accepted',
+              nowIso(),
+            )
+          }
           return get(input.id)
         })
         .immediate()
+    },
+    createdEmpty(id: string, operationId: string, title: string) {
+      return seen(id, operationId, 'empty', title)
     },
     verify(id: string, identity: string) {
       guardHost()
       ensure(binding.get(id)?.identity === identity, 'Session identity mismatch.')
       checkResources(get(id))
     },
-    recordedProcesses() {
+    recordedProcesses(includeTerminals = false) {
       guardHost()
       return db
-        .prepare<[], { id: string; pid: number }>(
+        .prepare<[number], { id: string; pid: number }>(
           `
         SELECT id,json_extract(guard_json,'$.pid') AS pid FROM native_sessions
         WHERE json_type(guard_json,'$.pid')='integer' AND json_extract(guard_json,'$.pid')>0
-        AND json_extract(guard_json,'$.terminal') IS NOT 1`,
+        AND (? OR json_extract(guard_json,'$.terminal') IS NOT 1)`,
         )
-        .all()
+        .all(Number(includeTerminals))
     },
     guard(id: string): string | null {
       const value = db

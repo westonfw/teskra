@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isAbsolute, relative, sep } from 'node:path'
 import type { NativeSession, WebApi, Workspace } from '@teskra/contracts'
 import type { RuntimeServices } from '../runtime/compose'
 import type { TeskraRuntime } from '../runtime/facade'
@@ -8,8 +9,16 @@ import { openNativeProvider, type NativeProvider } from './providers'
 import { ProviderHandshakeError } from './providers/compatibility'
 import { ProviderModelError, ProviderTurnError } from './providers/common'
 import { createAgentInspector } from './inspector'
-import { bindAccount, checkGuard, fingerprint, hasCapacity, type AgentTarget } from './resources'
-import { createSessionStore } from './session-store'
+import {
+  bindAccount,
+  checkGuard,
+  directoryFingerprint,
+  folderFingerprint,
+  hasCapacity,
+  sessionFolder,
+  type AgentTarget,
+} from './resources'
+import { createSessionStore, folderResource } from './session-store'
 
 type Create = WebApi['create']['request']
 type Command = WebApi['command']['request']
@@ -34,6 +43,7 @@ export function createNativeController(
   wake: () => void,
   open = openNativeProvider,
   probe?: typeof import('./providers').probeNativeProvider,
+  validProject?: (workspace: Workspace) => boolean,
 ) {
   const inspect = createAgentInspector(services.processManager, probe)
   const store = createSessionStore(services.db)
@@ -42,13 +52,14 @@ export function createNativeController(
   const active = new Map<string, Active>()
   const creating = new Map<string, Promise<NativeSession>>()
   const terminals = new Set<string>()
+  const admissions = new Set<{ workspaceId: string; worktreeId: string | undefined }>()
   let stopping = false
   let retry: NodeJS.Timeout | undefined
   // Surviving children consume capacity until the OS confirms they have
   // exited. A reused PID is never signalled on the basis of a saved number.
   const survivors = new Map<string, number>()
   let checking = false
-  for (const { id, pid } of store.recordedProcesses()) {
+  for (const { id, pid } of store.recordedProcesses(true)) {
     services.nativeSlots.set(id, store.get(id))
     survivors.set(id, pid)
   }
@@ -79,7 +90,13 @@ export function createNativeController(
     const root = roots.find((r) => r.id === id)
     requireWeb(root)
     const current = unwrap(services.repositories.workspaces.getById(id))
-    requireWeb(current && current.trustLevel === 'trusted' && current.path === root.path)
+    requireWeb(
+      current &&
+        current.trustLevel === 'trusted' &&
+        current.path === root.path &&
+        current.gitRoot === root.gitRoot,
+    )
+    requireWeb(!validProject || validProject(current), '项目目录已变化，请在主机核对后重新添加。')
     return current
   }
   function verify(id: string, identity: string) {
@@ -91,10 +108,17 @@ export function createNativeController(
   }
   function get(id: string) {
     const s = store.get(id)
-    workspace(s.workspaceId)
+    const root = workspace(s.workspaceId)
+    requireWeb(!!s.direct === !root.gitRoot, '项目类型已变化，请检查工作区。')
+    if (!s.direct)
+      requireWeb(
+        !unwrap(services.repositories.worktrees.getById(s.worktreeId))?.archivedAt,
+        '工作树已归档，请先恢复。',
+      )
     return s
   }
   function tree(s: NativeSession) {
+    if (s.direct) return sessionFolder(store, workspace(s.workspaceId), s)
     const found = unwrap(services.repositories.worktrees.getById(s.worktreeId))
     requireWeb(
       found &&
@@ -112,21 +136,87 @@ export function createNativeController(
     return agent
   }
   function list() {
-    return roots.flatMap((r) => store.list(r.id))
+    return roots.flatMap((r) => store.list(r.id, false).filter((s) => !!s.direct === !r.gitRoot))
+  }
+  // Hold admission across asynchronous account/model checks so hiding or
+  // archiving a project cannot race an already-authorized operation.
+  async function admit<T>(
+    workspaceId: string,
+    worktreeId: string | undefined,
+    action: () => Promise<T>,
+  ) {
+    requireWeb(!stopping)
+    const pending = { workspaceId, worktreeId }
+    admissions.add(pending)
+    try {
+      return await action()
+    } finally {
+      admissions.delete(pending)
+    }
+  }
+  function occupied(s: NativeSession) {
+    return jobs.has(s.id) || terminals.has(s.id) || survivors.has(s.id) || s.status === 'working'
+  }
+  function busyTrees(workspaceId: string, sessions: readonly NativeSession[]): Set<string> | 'all' {
+    const ids = new Set<string>()
+    for (const item of admissions) {
+      if (item.workspaceId !== workspaceId) continue
+      if (!item.worktreeId) return 'all'
+      ids.add(item.worktreeId)
+    }
+    for (const s of sessions) {
+      if (s.workspaceId === workspaceId && (occupied(s) || s.queued > 0)) ids.add(s.worktreeId)
+    }
+    return ids
+  }
+  function busy(workspaceId: string, worktreeId?: string) {
+    const ids = busyTrees(workspaceId, store.list(workspaceId))
+    return ids === 'all' || (worktreeId ? ids.has(worktreeId) : ids.size > 0)
+  }
+  // Separately imported folders can still refer to the same files. Reserve
+  // both parents and descendants while a direct provider or terminal writes.
+  function overlappingFolders(workspaceId: string) {
+    const root = roots.find((r) => r.id === workspaceId)
+    requireWeb(root && !root.gitRoot)
+    function contains(parent: string, child: string) {
+      const rel = relative(parent, child)
+      return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
+    }
+    return roots.filter(
+      (r) => !r.gitRoot && (contains(r.path, root.path) || contains(root.path, r.path)),
+    )
+  }
+  function folderTerminalHeld(workspaceId: string) {
+    if (!terminals.size) return false
+    const folders = overlappingFolders(workspaceId)
+    for (const id of terminals) {
+      const session = store.get(id)
+      if (session.direct && folders.some((r) => r.id === session.workspaceId)) return true
+    }
+    return false
+  }
+  function terminalHeld(s: NativeSession) {
+    return s.direct ? folderTerminalHeld(s.workspaceId) : terminals.has(s.id)
   }
   function schedule() {
     if (stopping) return
-    for (const s of list().reverse()) {
+    const sessions = list().reverse()
+    const writing = new Set<string>()
+    function reserve(s: NativeSession) {
+      if (s.direct) for (const folder of overlappingFolders(s.workspaceId)) writing.add(folder.id)
+    }
+    for (const s of sessions) if (occupied(s)) reserve(s)
+    for (const s of sessions) {
       if (jobs.size >= 16) break
       if (
         !s.queued ||
         s.status !== 'idle' ||
-        jobs.has(s.id) ||
-        survivors.has(s.id) ||
-        terminals.has(s.id) ||
+        occupied(s) ||
+        (s.direct && writing.has(s.workspaceId)) ||
         !agents().some((a) => a.agentType === s.agentType)
       )
         continue
+      reserve(s)
       jobs.set(
         s.id,
         run(s)
@@ -170,11 +260,16 @@ export function createNativeController(
       return
     const checkout = tree(s)
     const initial = await checkGuard(services, store, s, root, checkout)
-    const busy = [...services.nativeSlots.values()]
+    get(id)
     if (
       stopping ||
       terminals.has(id) ||
-      !hasCapacity(services, s, busy, bound.profile?.maxConcurrentRuns)
+      !hasCapacity(
+        services,
+        s,
+        [...services.nativeSlots.values()],
+        bound.profile?.maxConcurrentRuns,
+      )
     )
       return
     const next = store.claim(id, epoch)
@@ -253,7 +348,7 @@ export function createNativeController(
         await slot.provider?.close()
         if (pid) requireWeb(!unwrap(await services.hostProcesses.probe(pid)))
         exited = true
-        const digest = await fingerprint(services, root, checkout)
+        const digest = await directoryFingerprint(services, root, checkout)
         store.saveGuard(id, epoch, JSON.stringify({ fingerprint: digest }))
       } catch (error) {
         failure(error)
@@ -284,12 +379,21 @@ export function createNativeController(
         .digest('hex')
         .slice(0, 32)
     const root = workspace(workspaceId)
+    requireWeb(
+      input.direct === true ? !root.gitRoot && !input.empty : !!root.gitRoot,
+      root.gitRoot
+        ? 'Git 项目需要独立工作树，不能直接在主工作区执行。'
+        : '普通文件夹仅支持直接会话，请确认直接修改主工作区，未做隔离。',
+    )
     const agent = target(agentType)
+    authorize()
+    const initialFolder = input.direct ? await folderFingerprint(root) : undefined
     const account = await bindAccount(services, root, agent, input.accountProfileId)
     authorize()
     async function start() {
+      workspace(workspaceId)
       const old = store.list(workspaceId).find((s) => s.id === id)
-      if (old) return old
+      if (old) return get(id)
       if (input.model) {
         const info = await inspect(agent, account)
         authorize()
@@ -299,6 +403,31 @@ export function createNativeController(
         )
       }
       requireWeb(target(agentType) === agent, '工具配置已变化，请核对后重试。')
+      const session = {
+        workspaceId,
+        agentType,
+        id,
+        identity: account.identity,
+        title: title.slice(0, 160),
+        accountProfileId: account.profile?.id,
+        ...(input.model && { model: input.model }),
+      }
+      if (initialFolder) {
+        requireWeb(
+          initialFolder === (await folderFingerprint(root)),
+          '普通文件夹已变化，请重新核对。',
+        )
+        authorize()
+        workspace(workspaceId)
+        requireWeb(!folderTerminalHeld(workspaceId), '请先释放终端写入权。')
+        return store.create({
+          ...session,
+          direct: true,
+          fingerprint: initialFolder,
+          worktreeId: folderResource(workspaceId),
+        })
+      }
+      workspace(workspaceId)
       let checkout = unwrap(services.repositories.worktrees.getByRunId(id))
       if (!checkout) {
         const created = await runtime.worktree.create({
@@ -314,38 +443,37 @@ export function createNativeController(
       }
       requireWeb(checkout.workspaceId === workspaceId && checkout.isolation === 'worktree')
       authorize()
+      workspace(workspaceId)
       return store.create({
-        workspaceId,
-        agentType,
-        id,
-        identity: account.identity,
+        ...session,
         worktreeId: checkout.id,
-        title: title.slice(0, 160),
-        accountProfileId: account.profile?.id,
-        ...(input.model && { model: input.model }),
+        ...(input.empty && { emptyOperationId: operationId }),
       })
     }
     const pending = creating.get(id) ?? start()
     creating.set(id, pending)
     try {
       const s = await pending
+      get(id)
       authorize()
       verify(id, account.identity)
       requireWeb(
-        s.agentType === agentType && s.title === title.slice(0, 160) && s.model === input.model,
+        s.agentType === agentType &&
+          s.title === title.slice(0, 160) &&
+          s.model === input.model &&
+          s.direct === input.direct,
       )
-      store.enqueue(id, s.epoch, operationId, title)
+      if (input.empty) requireWeb(store.createdEmpty(id, operationId, s.title))
+      else store.enqueue(id, s.epoch, operationId, title)
       wake()
       schedule()
       return publicSession(get(id))
     } finally {
-      creating.delete(id)
+      if (creating.get(id) === pending) creating.delete(id)
     }
   }
-  async function command(input: Command, authorize: () => void) {
-    authorize()
+  async function command(s: NativeSession, input: Command, authorize: () => void) {
     const { sessionId: id, epoch, turnId, operationId, type, text } = input
-    const s = get(id)
     requireWeb(s.epoch === epoch, '宿主已重启，请刷新。')
     if (type === 'send') {
       const binding = await bindAccount(
@@ -354,22 +482,26 @@ export function createNativeController(
         target(s.agentType),
         s.accountProfileId,
       )
+      if (s.direct) await directoryFingerprint(services, workspace(s.workspaceId), tree(s))
       authorize()
+      get(id)
       verify(id, binding.identity)
-      requireWeb(text && !terminals.has(id), '请先释放终端写入权。')
+      requireWeb(text && !terminalHeld(s), '请先释放终端写入权。')
       store.enqueue(id, epoch, operationId, text)
       schedule()
       wake()
       return
     }
     if (type === 'resume') {
-      requireWeb(!terminals.has(id) && !jobs.has(id))
+      requireWeb(!terminalHeld(s) && !jobs.has(id))
       const root = workspace(s.workspaceId)
       const account = await bindAccount(services, root, target(s.agentType), s.accountProfileId)
       verify(id, account.identity)
       const digest = await checkGuard(services, store, s, root, tree(s), true)
-      requireWeb(!terminals.has(id))
+      requireWeb(!terminalHeld(s) && !jobs.has(id))
       authorize()
+      get(id)
+      verify(id, account.identity)
       store.resume(id, epoch, operationId, digest)
       schedule()
       wake()
@@ -412,13 +544,23 @@ export function createNativeController(
         input.accountProfileId,
       )
       authorize()
+      workspace(input.workspaceId)
       const info = await inspect(agent, account, input.refresh)
       authorize()
+      workspace(input.workspaceId)
       requireWeb(target(input.agentType) === agent, '工具配置已变化，请重新检测。')
       return info
     },
-    create,
-    command,
+    create(input: Create, authorize: () => void) {
+      return admit(input.workspaceId, undefined, () => create(input, authorize))
+    },
+    async command(input: Command, authorize: () => void) {
+      authorize()
+      const s = get(input.sessionId)
+      return admit(s.workspaceId, s.worktreeId, () => command(s, input, authorize))
+    },
+    busy,
+    busyTrees,
     list,
     get,
     tree,
@@ -430,16 +572,21 @@ export function createNativeController(
       const page = store.read(id, after)
       return { ...page, session: publicSession(page.session) }
     },
-    async lockTerminal(s: NativeSession) {
-      const id = s.id
+    async lockTerminal(session: NativeSession) {
+      const s = get(session.id)
+      const { id } = s
+      const inUse = s.direct
+        ? overlappingFolders(s.workspaceId).some((r) => busy(r.id))
+        : busy(s.workspaceId, s.worktreeId)
       requireWeb(
-        !terminals.has(id) && !jobs.has(id) && !s.queued && s.status !== 'working',
-        'Agent 正占用工作树。',
+        !stopping && s.epoch === session.epoch && !inUse,
+        s.direct ? '普通文件夹已有任务或终端占用。' : 'Agent 正占用工作树。',
       )
       terminals.add(id)
       try {
         const root = workspace(s.workspaceId)
         const digest = await checkGuard(services, store, s, root, tree(s))
+        get(id)
         return (pid: number) =>
           store.saveGuard(id, s.epoch, JSON.stringify({ pid, terminal: true, fingerprint: digest }))
       } catch (error) {
@@ -450,7 +597,7 @@ export function createNativeController(
     async releaseTerminal(id: string) {
       try {
         const s = get(id)
-        const digest = await fingerprint(services, workspace(s.workspaceId), tree(s))
+        const digest = await directoryFingerprint(services, workspace(s.workspaceId), tree(s))
         store.saveGuard(id, s.epoch, JSON.stringify({ fingerprint: digest }))
       } catch (error) {
         failure(error)

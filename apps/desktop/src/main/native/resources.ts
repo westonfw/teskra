@@ -6,10 +6,11 @@ import { z } from 'zod'
 import type { NativeSession, WebAgentCheck, Workspace, Worktree } from '@teskra/contracts'
 import type { RuntimeServices } from '../runtime/compose'
 import { requireWeb, unwrap, WebFault } from '../web/common'
+import { verifyProjectFolder } from '../web/project-files'
 import { hasRunCapacity } from '../agents/agent-manager'
 import { checkCliVersion } from './providers/compatibility'
 import type { NativeProviderInput } from './providers'
-import type { createSessionStore } from './session-store'
+import { folderResource, type createSessionStore } from './session-store'
 
 export type AgentTarget = {
   protocol: NativeProviderInput['protocol']
@@ -173,6 +174,57 @@ const guard = z.strictObject({
   fingerprint: z.string(),
 })
 
+type Folder = Pick<Worktree, 'id' | 'workspaceId' | 'path'> & {
+  isolation: 'direct'
+  fingerprint: string
+}
+export type SessionDirectory = Worktree | Folder
+
+export function sessionFolder(
+  store: ReturnType<typeof createSessionStore>,
+  workspace: Workspace,
+  session: NativeSession,
+): Folder {
+  const raw = store.guard(session.id)
+  requireWeb(raw && session.direct && session.workspaceId === workspace.id)
+  return {
+    isolation: 'direct',
+    path: workspace.path,
+    id: session.worktreeId,
+    workspaceId: workspace.id,
+    fingerprint: guard.parse(JSON.parse(raw)).fingerprint,
+  }
+}
+
+// A direct session follows edits in the folder, never a replacement directory.
+// Pin its identity at creation, before admitting a message or a terminal.
+export async function folderFingerprint(workspace: Workspace) {
+  requireWeb(!workspace.gitRoot && workspace.trustLevel === 'trusted')
+  const { path } = workspace
+  await verifyProjectFolder(path)
+  const stat = await lstat(path, { bigint: true })
+  requireWeb(stat.isDirectory() && stat.ino !== 0n)
+  return createHash('sha256')
+    .update(JSON.stringify([path, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]))
+    .digest('hex')
+}
+
+export async function directoryFingerprint(
+  services: Pick<RuntimeServices, 'commands' | 'runtimeFor'>,
+  workspace: Workspace,
+  tree: SessionDirectory,
+) {
+  if (tree.isolation !== 'direct') return fingerprint(services, workspace, tree)
+  requireWeb(
+    workspace.id === tree.workspaceId &&
+      tree.id === folderResource(workspace.id) &&
+      tree.path === workspace.path &&
+      tree.fingerprint === (await folderFingerprint(workspace)),
+    '普通文件夹已移动或替换，请在主机核对并重新添加项目。',
+  )
+  return tree.fingerprint
+}
+
 /** Include untracked bytes as well as staged and unstaged changes. Fail closed
  * on a large/ambiguous checkout instead of resuming on a partial comparison. */
 export async function fingerprint(
@@ -270,7 +322,7 @@ export async function checkGuard(
   store: ReturnType<typeof createSessionStore>,
   session: NativeSession,
   workspace: Workspace,
-  tree: Worktree,
+  tree: SessionDirectory,
   confirmChange = false,
 ) {
   const raw = store.guard(session.id)
@@ -280,7 +332,7 @@ export async function checkGuard(
       !unwrap(await services.hostProcesses.probe(previous.pid)),
       '原进程可能仍在运行，请先在主机核实。',
     )
-  const current = await fingerprint(services, workspace, tree)
+  const current = await directoryFingerprint(services, workspace, tree)
   requireWeb(
     confirmChange || !previous || previous.fingerprint === current,
     '工作树在休眠期间发生变化，请先检查改动，再确认恢复。',

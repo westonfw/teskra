@@ -80,7 +80,7 @@ export function turnApprovals(
       const decision = unwrap(
         service.open({
           workspaceId: s.workspaceId,
-          worktreeId: s.worktreeId,
+          ...(!s.direct && { worktreeId: s.worktreeId }),
           kind: detail.kind,
           detail,
           severity: 'blocking',
