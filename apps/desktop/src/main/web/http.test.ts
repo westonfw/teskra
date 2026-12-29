@@ -137,6 +137,11 @@ describe('Web host boundary', () => {
     expect((await send('/api/detectAgents', {}, { cookie })).status).toBe(403)
     expect((await send('/api/detectAgents', { path: 'command' }, { cookie })).status).toBe(400)
     expect((await send('/api/state', {}, { cookie: cookie + '; ' + cookie })).status).toBe(401)
+    const job = { workspaceId: 'workspace', id: 'job' }
+    expect((await send('/api/jobActivity', job, { cookie })).status).toBe(200)
+    expect((await send('/api/jobActivity', { ...job, runId: 'other' }, { cookie })).status).toBe(
+      400,
+    )
     const scope = { sessionId: 'id', clientId: 'tab' }
     expect((await send('/api/terminal', { ...scope, action: 'read' }, { cookie })).status).toBe(200)
     expect((await send('/api/terminal', { ...scope, action: 'claim' }, { cookie })).status).toBe(
@@ -159,7 +164,7 @@ describe('Web host boundary', () => {
         )
       ).status,
     ).toBe(403)
-    expect(handle.mock.calls.map((c) => c[0])).toEqual(['state', 'terminal'])
+    expect(handle.mock.calls.map((c) => c[0])).toEqual(['state', 'jobActivity', 'terminal'])
     const reply = await send('/api/logout', {}, { cookie })
     expect(reply.headers['set-cookie']?.[0]).toContain('Max-Age=0')
     expect(onRevoke).toHaveBeenCalledWith(identity.id)
@@ -272,6 +277,40 @@ describe('Web host boundary', () => {
     expect((await send('/api/read', { sessionId: 'id', after: 0 }, { cookie })).status).toBe(401)
     await host.close()
     expect(host.server.listening).toBe(false)
+  })
+
+  it('shares a stream for empty job hints, throttles bursts and flushes the last change', async () => {
+    const { host, open, auth } = await fixture()
+    const { cookie } = await auth('read')
+    const stream = await open('/api/events', { cookie })
+    stream.setEncoding('utf8')
+    let received = ''
+    stream.on('data', (chunk: string) => {
+      received += chunk
+    })
+    const ended = once(stream, 'end')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      host.wakeJobs()
+      for (let i = 0; i < 100; i++) host.wakeJobs()
+      vi.advanceTimersByTime(450)
+      host.wake()
+      vi.advanceTimersByTime(49)
+      host.wakeJobs()
+      vi.advanceTimersByTime(1)
+      host.wakeJobs()
+      vi.advanceTimersByTime(1500)
+      host.wakeJobs()
+      host.wakeJobs()
+      await host.close()
+      await ended
+      host.wakeJobs()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+    const jobFrame = 'event: jobs\ndata: {}\n\n'
+    expect(received).toBe(': connected\n\n' + jobFrame + 'data: {}\n\n' + jobFrame.repeat(3))
   })
 
   it('revalidates after an async handler and keeps exception details private', async () => {

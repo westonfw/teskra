@@ -16,6 +16,7 @@ import { TESKRA_AGENT_PROTOCOL } from '../prompts/prompt-template-service'
 import { containsSecretValue } from '../redact'
 import type { RuntimeServices } from '../runtime/compose'
 import type { TeskraRuntime } from '../runtime/facade'
+import { DEFAULT_FULL_WORKFLOW_ID } from '../workflows/default-workflow'
 import { failure, requireWeb, unwrap, WebFault } from './common'
 import {
   createJobDelivery,
@@ -27,10 +28,19 @@ import {
 import type { createWebReview } from './review'
 import { collectTests, evidence, strategy } from './job-tests'
 import { runTeamIntegration } from './job-integration'
+import { jobActivity } from './job-activity'
 
 const stale = '任务已更新，请刷新后核对。'
 const planFallback = '负责人未返回有效分工。请手动添加子任务并确认。'
-function publicStep({ nodeId, nodeType, status, iteration, result }: WorkflowStep): WebJobStep {
+function publicStep({
+  nodeId,
+  nodeType,
+  status,
+  iteration,
+  result,
+  startedAt,
+  finishedAt,
+}: WorkflowStep): WebJobStep {
   let note: string | undefined
   // Only expose structured signals, never CLI output, shell environment or file paths.
   if (result?.['timedOut']) note = '命令执行超时'
@@ -46,7 +56,14 @@ function publicStep({ nodeId, nodeType, status, iteration, result }: WorkflowSte
           ? '评审同意'
           : '评审未通过或缺少交付文件'
   } else if (status === 'failed') note = '请查看执行主机的运行记录'
-  return { nodeId, status, iteration, ...(note && { note }) }
+  return {
+    nodeId,
+    status,
+    iteration,
+    ...(startedAt && { startedAt }),
+    ...(finishedAt && { finishedAt }),
+    ...(note && { note }),
+  }
 }
 
 function validateParts(spec: WebJobSpec, parts: WebJobPart[]) {
@@ -99,6 +116,26 @@ export function createWebJobs(
   const integrations = new Map<string, AbortController>()
 
   let stopped = false
+  // SSE carries only an invalidation, never a run id, event payload or terminal data.
+  const activityEvents = [
+    'agent.started',
+    'agent.queued',
+    'agent.waiting',
+    'agent.progress',
+    'agent.observation',
+    'agent.completed',
+    'agent.failed',
+    'agent.stalled',
+    'decision.opened',
+    'decision.resolved',
+    'workflow.step_updated',
+    'review.panel_updated',
+  ] as const
+  const unsubscribe = activityEvents.map((type) =>
+    services.events.subscribe(type, () => {
+      if (active.size || integrations.size) wake()
+    }),
+  )
 
   function load({
     workspaceId,
@@ -148,7 +185,12 @@ export function createWebJobs(
         const runId =
           part.runId ??
           (taskId
-            ? unwrap(runtime.workflow.listRuns({ taskId })).find((r) => r.taskId === taskId)?.id
+            ? unwrap(runtime.workflow.listRuns({ taskId })).find(
+                (r) =>
+                  r.taskId === taskId &&
+                  r.criteriaSetId === part.criteriaSetId &&
+                  r.definition.id === DEFAULT_FULL_WORKFLOW_ID,
+              )?.id
             : undefined)
         const detail = runId ? unwrap(runtime.workflow.getRun({ runId })) : null
         const order = detail?.run.definition.steps.map((s) => s.id) ?? []
@@ -186,10 +228,20 @@ export function createWebJobs(
     workspace(workspaceId)
     return repo.list(workspaceId).slice(0, 100).map(project)
   }
-  function prepare(workspaceId: string, spec: WebJobSpec, parts: WebJobPart[]): JobPayload {
+  function activity(request: WebApi['jobActivity']['request']) {
+    const { row, payload } = load(request)
+    return jobActivity(runtime, services, project(row), payload)
+  }
+  function prepare(
+    workspaceId: string,
+    spec: WebJobSpec,
+    parts: WebJobPart[],
+    planningTaskId?: string,
+  ): JobPayload {
     validateParts(spec, parts)
     return {
       spec,
+      ...(planningTaskId && { planningTaskId }),
       status: 'running',
       parts: parts.map((p) => {
         const description =
@@ -277,14 +329,19 @@ export function createWebJobs(
       const next = repo.transaction(() =>
         save(
           current.row,
-          prepare(workspaceId, { ...spec, criteria }, [
-            {
-              worker: spec.workers[0]!,
-              title: spec.goal.slice(0, 160).trim(),
-              instruction: spec.goal,
-              criteria,
-            },
-          ]),
+          prepare(
+            workspaceId,
+            { ...spec, criteria },
+            [
+              {
+                worker: spec.workers[0]!,
+                title: spec.goal.slice(0, 160).trim(),
+                instruction: spec.goal,
+                criteria,
+              },
+            ],
+            taskId,
+          ),
         ),
       )
       launch(current.root, next)
@@ -339,12 +396,27 @@ export function createWebJobs(
       requireWeb(detail && detail.run.taskId === taskId)
       part.tests = collectTests(runtime, detail, spec)
       const last = part.tests[part.tests.length - 1]
-      requireWeb(last && last.outcome !== 'failed', '本轮测试未通过，请核对测试报告。')
+      // At the round limit the controller can already point to the next
+      // iteration. Explain the round that actually ran, including its scores.
+      const finalSteps = detail.steps.filter(
+        (s) => s.iteration + 1 === last?.round && s.status !== 'skipped',
+      )
+      const development = finalSteps.find((s) => s.nodeType === 'agent')
+      const review = finalSteps.find((s) => s.nodeType === 'review-panel')
+      const gate = finalSteps.find((s) => s.nodeType === 'criteria-gate')
+      requireWeb(stopReason !== 'cancelled', '工作流已取消。')
+      requireWeb(development?.status !== 'failed', '开发工具运行失败，请核对执行记录。')
+      requireWeb(last, '未取得本轮的执行记录，请在主机核对。')
+      requireWeb(last.outcome !== 'failed', '本轮测试未通过，请核对测试报告。')
       requireWeb(
         stopReason === 'passed' && run.status === 'completed',
-        stopReason === 'cancelled'
-          ? '工作流已取消。'
-          : '未通过全部测试与评审，请查看步骤和验收结果。',
+        review?.result?.['consensus'] !== 'approve' || review.status !== 'completed'
+          ? '本轮评审未通过，请核对评审记录和返工轮数。'
+          : gate?.result?.['criteriaOutcome'] === 'unknown'
+            ? '评审已同意，但部分验收标准没有明确评分，请核对验收结果。'
+            : gate?.result?.['criteriaOutcome'] === 'fail'
+              ? '验收未通过，请查看各条验收标准的评分。'
+              : '工作流未完成，请查看步骤和验收结果。',
       )
       part.reviewedHead = await delivery.seal(root, part, strategy(spec))
       part.status = last.outcome === 'unverified' ? 'needs_confirmation' : 'passed'
@@ -369,6 +441,17 @@ export function createWebJobs(
     else if (payload.spec.mode === 'team' && payload.parts.length > 1) {
       requireWeb(payload.parts.every((p) => p.status === 'passed' && p.reviewedHead))
       payload.status = 'integrating'
+      const task = runtime.task.create({
+        workspaceId: root.id,
+        title: '团队集成 · ' + payload.spec.goal.slice(0, 150),
+        description: payload.spec.goal,
+      })
+      if (!task.ok) {
+        payload.status = 'failed'
+        payload.message = '无法创建团队集成任务，请在主机核对。'
+        return save(row, payload)
+      }
+      payload.integrationTaskId = task.data.id
       const current = save(row, payload)
       const controller = new AbortController()
       integrations.set(row.id, controller)
@@ -398,14 +481,8 @@ export function createWebJobs(
           parts.every((p) => p.baseBranch === baseBranch),
         '负责人不可用或各子任务目标分支不一致，无法集成。',
       )
-      const taskId = unwrap(
-        runtime.task.create({
-          workspaceId: root.id,
-          title: '团队集成 · ' + spec.goal.slice(0, 150),
-          description: spec.goal,
-        }),
-      ).id
-      payload.integrationTaskId = taskId
+      const taskId = payload.integrationTaskId
+      requireWeb(taskId)
       const prepareOnly = strategy(spec) !== 'auto'
       const result = await runTeamIntegration(runtime, services, root, {
         prepareOnly,
@@ -490,7 +567,7 @@ export function createWebJobs(
     })
   }
   function launch(root: Workspace, row: WebJobRecord) {
-    const { spec, planningTaskId, parts } = payloadSchema.parse(row.payload)
+    const { spec, status, planningTaskId, parts } = payloadSchema.parse(row.payload)
     const ids = active.get(row.id) ?? new Set<string>()
     active.set(row.id, ids)
     function spawn(taskId: string, run: () => Promise<void>) {
@@ -502,7 +579,8 @@ export function createWebJobs(
         }),
       )
     }
-    if (planningTaskId) spawn(planningTaskId, () => plan(row, spec, planningTaskId))
+    if (status === 'planning' && planningTaskId)
+      spawn(planningTaskId, () => plan(row, spec, planningTaskId))
     else
       parts.forEach((p, i) => {
         requireWeb(p.taskId)
@@ -550,7 +628,9 @@ export function createWebJobs(
       requireWeb(request.parts.length === 1 && !spec.criteria.length)
       spec.criteria = request.parts[0]!.criteria
     }
-    const next = repo.transaction(() => save(row, prepare(root.id, spec, request.parts)))
+    const next = repo.transaction(() =>
+      save(row, prepare(root.id, spec, request.parts, payload.planningTaskId)),
+    )
     return launch(root, next)
   }
 
@@ -644,6 +724,7 @@ export function createWebJobs(
   interrupt()
   return {
     list,
+    activity,
     create,
     start,
     cancel,
@@ -652,6 +733,7 @@ export function createWebJobs(
     merge,
     stop() {
       stopped = true
+      for (const dispose of unsubscribe) dispose()
       for (const controller of integrations.values()) controller.abort()
       try {
         interrupt()

@@ -614,6 +614,10 @@ export function createIterationController(deps: IterationControllerDeps): Iterat
       )
       if (testInstructions)
         prompt = [prompt, ...testFeedback, testInstructions].filter(Boolean).join('\n\n')
+      if (run.definition.testStrategy && prompt) {
+        prompt +=
+          '\n\nFor the live task view, send brief user-facing progress at meaningful milestones (e.g. investigation complete, editing, testing if applicable). When permitted, append a single JSON line per update to TESKRA_PROGRESS_PATH using kind "progress" and a short plain Chinese message about the work. Omit code, paths, secrets and private reasoning. If unavailable, continue without requesting extra permissions. Do not change the required handoff.'
+      }
       const settled = await deps.engine.start(run.id, {
         workspaceId: request.workspaceId,
         ...(request.worktreeId === undefined ? {} : { worktreeId: request.worktreeId }),

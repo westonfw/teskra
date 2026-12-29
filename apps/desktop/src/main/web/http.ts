@@ -34,6 +34,7 @@ const readMethods = new Set([
   'files',
   'diff',
   'jobList',
+  'jobActivity',
   'jobDetail',
   'mailList',
   'mailTasks',
@@ -206,6 +207,25 @@ export function createWebHttp(options: WebOptions) {
     wakeTimer.unref()
   }
 
+  // Activity bursts must not trigger chat replay. Send the first hint at once
+  // and retain a trailing hint if more changes arrive during the cooldown.
+  let jobTimer: NodeJS.Timeout | undefined
+  let jobsDirty = false
+  function wakeJobs() {
+    if (closing) return
+    if (jobTimer) {
+      jobsDirty = true
+      return
+    }
+    jobsDirty = false
+    publish('event: jobs\ndata: {}\n\n')
+    jobTimer = setTimeout(() => {
+      jobTimer = undefined
+      if (jobsDirty) wakeJobs()
+    }, 500)
+    jobTimer.unref()
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Content-Security-Policy', policy)
     res.setHeader('Referrer-Policy', 'same-origin')
@@ -310,6 +330,7 @@ export function createWebHttp(options: WebOptions) {
     closing = true
     clearInterval(heartbeat)
     clearTimeout(wakeTimer)
+    clearTimeout(jobTimer)
     codes.clear()
     counters.clear()
     for (const { device } of grants.values()) revoke(device.id)
@@ -325,6 +346,7 @@ export function createWebHttp(options: WebOptions) {
   return {
     server,
     wake,
+    wakeJobs,
     pair,
     revoke,
     devices: () =>

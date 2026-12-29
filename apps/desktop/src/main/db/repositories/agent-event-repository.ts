@@ -51,6 +51,8 @@ export interface AgentEventRepository {
   append(input: AppendAgentEventInput, now?: string): IpcResult<AgentEvent>
   /** Ordered by seq ascending — the canonical replay order. */
   listByRun(runId: string): IpcResult<AgentEvent[]>
+  /** A bounded tail for live activity. Never load terminal output or prompts. */
+  recentActivity(runId: string): IpcResult<AgentEvent[]>
   /**
    * TASK-126: one event type of a run, paged by seq (`afterSeq` exclusive,
    * ordered ascending). Powers `teskra:agent:list-progress`.
@@ -104,6 +106,11 @@ export function createAgentEventRepository(connection: Database.Database): Agent
   const listByRunStatement = connection.prepare(
     'SELECT * FROM agent_events WHERE run_id = ? ORDER BY seq ASC',
   )
+  const recentActivityStatement = connection.prepare(
+    `SELECT * FROM agent_events
+       WHERE run_id = ? AND event_type IN ('agent.progress', 'agent.observation')
+       ORDER BY seq DESC LIMIT 32`,
+  )
   const listByRunAndTypeStatement = connection.prepare(
     'SELECT * FROM agent_events WHERE run_id = ? AND event_type = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
   )
@@ -143,6 +150,15 @@ export function createAgentEventRepository(connection: Database.Database): Agent
         return rows
       }
       return mapRows(rows.data, toDomain)
+    },
+
+    recentActivity(runId) {
+      const rows = execute(
+        ENTITY,
+        'recentActivity',
+        () => recentActivityStatement.all(runId) as AgentEventRow[],
+      )
+      return rows.ok ? mapRows(rows.data.reverse(), toDomain) : rows
     },
 
     listByRunAndType(runId, eventType, options = {}) {

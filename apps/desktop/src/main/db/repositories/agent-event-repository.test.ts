@@ -85,6 +85,19 @@ describe('AgentEventRepository', () => {
     expect(rest.ok && rest.data.map((event) => event.seq)).toEqual([4])
   })
 
+  it('reads the latest structured activity in order, ignoring even newer terminal data', () => {
+    setup()
+    for (let seq = 1; seq <= 42; seq++) {
+      const eventType = seq > 40 ? 'agent.output' : seq % 2 ? 'agent.observation' : 'agent.progress'
+      repo.append({ runId: 'run-1', seq, eventType, payload: {} })
+    }
+    const events = repo.recentActivity('run-1')
+    expect(events.ok && events.data.map((event) => event.seq)).toEqual(
+      Array.from({ length: 32 }, (_, i) => i + 9),
+    )
+    expect(repo.recentActivity('other')).toEqual({ ok: true, data: [] })
+  })
+
   it('returns VALIDATION_FAILED for corrupted payload_json', () => {
     setup()
     connection

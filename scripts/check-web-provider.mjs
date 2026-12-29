@@ -139,11 +139,15 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
     })
     const deadline = Date.now() + 180000
     let previous = ''
+    let observed = false
     while (['planning', 'running'].includes(job.status) && Date.now() < deadline) {
       await delay(1500)
-      job = (await post('jobList', scope))[0]
+      const snapshot = await post('jobActivity', { ...scope, id: job.id })
+      job = snapshot.job
+      if (snapshot.runs.some((r) => r.status === 'running' && (r.lastOutputAt || r.entries.length)))
+        observed = true
       const progress = JSON.stringify(
-        job.parts[0]?.steps.map((s) => [s.nodeId, s.status, s.note]) ?? job.status,
+        snapshot.runs.map((r) => [r.phase, r.status, r.entries.map((entry) => entry.kind)]),
       )
       if (progress !== previous) console.log(progress)
       previous = progress
@@ -154,6 +158,7 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
       throw new Error('Task did not complete. Last state ' + job.status)
     }
     if (auto) {
+      if (!observed) throw new Error('No activity was observed while the CLI was running.')
       if (job.testStrategy !== 'auto' || !job.parts[0]?.criteria.length)
         throw new Error('Missing AI-generated criteria or unexpected test strategy.')
       const tests = job.parts[0].tests ?? []
@@ -168,11 +173,19 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
         console.log('Evidence incomplete, manual confirmation required. Delivery blocked.')
         return
       }
-      if (!tests.length || tests[0].outcome !== 'passed' || !tests[0].commands.length)
-        throw new Error('Missing test evidence.')
+      if (
+        job.status === 'passed' &&
+        (tests.at(-1)?.outcome !== 'passed' || !tests.at(-1).commands.length)
+      )
+        throw new Error('Delivery authorized without passing evidence.')
     }
-    if (job.status !== 'passed')
-      throw new Error('Task did not pass: ' + (job.parts[0].message ?? job.status))
+    if (job.status !== 'passed') {
+      console.log(
+        'Workflow steps',
+        job.parts[0]?.steps.map((s) => [s.nodeId, s.status, s.note]),
+      )
+      throw new Error('Task did not pass: ' + (job.parts[0]?.message ?? job.status))
+    }
     const preview = await post('jobDetail', info)
     if (!preview.token)
       console.log(

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { AgentRun } from './agent'
 import { ipcIdSchema as id } from './limits'
 import { testStrategySchema, type WorkflowStep } from './workflow'
 import { agentTestReportSchema } from './handoff'
@@ -46,6 +47,7 @@ export const webJobRequests = {
     )
     .refine((s) => (s.mode === 'task' ? s.workers.length === 1 && !s.leader : !!s.leader)),
   jobList: z.strictObject(workspace),
+  jobActivity: z.strictObject(job),
   jobStart: z.strictObject({ ...mutation, parts: webJobPlanSchema }),
   jobCancel: z.strictObject(mutation),
   jobConfirmTests: z.strictObject({
@@ -56,7 +58,10 @@ export const webJobRequests = {
   jobDetail: z.strictObject({ ...job, index }),
   jobMerge: z.strictObject({ ...mutation, index, token: id, confirm: z.literal(true) }),
 }
-export interface WebJobStep extends Pick<WorkflowStep, 'nodeId' | 'status' | 'iteration'> {
+export interface WebJobStep extends Pick<
+  WorkflowStep,
+  'nodeId' | 'status' | 'iteration' | 'startedAt' | 'finishedAt'
+> {
   note?: string
 }
 export const webJobTestSchema = agentTestReportSchema.extend({
@@ -113,9 +118,36 @@ export interface WebJobDetail {
   scores: { description: string; result: string }[]
   token?: string
 }
+// Observations are informational. They never change a job version or authorize delivery.
+export interface WebJobActivityEntry {
+  at: string
+  kind: 'progress' | 'tool' | 'notice' | 'warning'
+  text: string
+}
+export interface WebJobActivityRun extends Pick<
+  AgentRun,
+  | 'agentType'
+  | 'status'
+  | 'queuedReason'
+  | 'createdAt'
+  | 'startedAt'
+  | 'finishedAt'
+  | 'lastOutputAt'
+> {
+  phase: 'planning' | 'implement' | 'fix' | 'review' | 'integrating'
+  index?: number
+  entries: WebJobActivityEntry[]
+  alert?: string
+}
+export interface WebJobActivity {
+  job: WebJob
+  observedAt: string
+  runs: WebJobActivityRun[]
+}
 export interface WebJobResponses {
   jobCreate: WebJob
   jobList: WebJob[]
+  jobActivity: WebJobActivity
   jobStart: WebJob
   jobConfirmTests: WebJob
   jobCancel: WebJob

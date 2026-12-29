@@ -18,7 +18,16 @@ const script = fileURLToPath(new URL('../../../../../tools/fake-agent.js', impor
 
 // Supply scenarios at launch because criterion IDs are allocated by the runtime.
 // The real CLI, PTY, handoff collector, Git operations and workflow still run.
-type Scenario = 'malformed' | 'pass' | 'unknown' | 'missing' | 'fail' | 'integration-missing'
+type Scenario =
+  | 'malformed'
+  | 'pass'
+  | 'unknown'
+  | 'missing'
+  | 'fail'
+  | 'integration-missing'
+  | 'working'
+  | 'unmet'
+  | 'unscored'
 function installScenarios(
   root: string,
   plan: WebJobPart[] | 'malformed' | undefined,
@@ -42,6 +51,20 @@ function installScenarios(
             ? { args: ['--scenario', 'bad-handoff'] }
             : launch({ handoff: { type: 'analysis', summary: JSON.stringify(proposal) } })
         }
+        if (scenarioMode === 'working') {
+          return launch({
+            stdout: ['private terminal text'],
+            progress: [
+              {
+                kind: 'progress',
+                message: '正在检查订单保存逻辑',
+                data: { private: 'internal payload' },
+              },
+              { kind: 'note', message: 'my apiKey=internal value' },
+            ],
+            hang: true,
+          })
+        }
         const testReport = {
           commands: [
             {
@@ -52,7 +75,7 @@ function installScenarios(
               detail: 'Tested output ghp_fakeToken',
             },
           ],
-          uncovered: [],
+          uncovered: scenarioMode === 'unscored' ? ['未能实测下载'] : [],
         }
         if (request.prompt?.includes('你是团队负责人，当前独立工作树'))
           return launch({
@@ -79,7 +102,15 @@ function installScenarios(
                 findings: [],
                 criterionScores: Array.from(
                   (request.prompt ?? '').matchAll(/^- \[([^\]]+)\] /gm),
-                  ([, criterionId]) => ({ criterionId, result: 'pass' }),
+                  ([, criterionId]) => ({
+                    criterionId,
+                    result:
+                      scenarioMode === 'unmet'
+                        ? 'fail'
+                        : scenarioMode === 'unscored'
+                          ? 'unknown'
+                          : 'pass',
+                  }),
                 ),
               },
             }
@@ -338,6 +369,25 @@ it('waits for plan approval and rejects an old merge token after the base branch
   await settled(id, 'passed')
 }, 90000)
 
+it('distinguishes unmet criteria from failing tests in the job activity', async () => {
+  const { post, request, settled } = await fixture('task', undefined, 'unmet')
+  const { workspaceId, id } = await post('jobCreate', automatic(request))
+  await settled(id, 'failed')
+  const { job } = await post('jobActivity', { workspaceId, id })
+  expect(job.parts[0]?.message).toContain('验收未通过')
+  expect(job.parts[0]?.tests?.[0]?.outcome).toBe('passed')
+}, 60000)
+
+it('reports missing scores separately when the reviewer approved the code', async () => {
+  const { post, request, settled } = await fixture('task', undefined, 'unscored')
+  const { workspaceId, id } = await post('jobCreate', automatic(request))
+  await settled(id, 'failed')
+  const { job } = await post('jobActivity', { workspaceId, id })
+  expect(job.parts[0]?.message).toContain('评审已同意，但部分验收标准没有明确评分')
+  expect(job.parts[0]?.tests?.[0]?.outcome).toBe('unverified')
+  expect((await post('jobDetail', { workspaceId, id, index: 0 })).token).toBeUndefined()
+}, 60000)
+
 it('rejects command chains and refuses delivery after a failed test', async () => {
   const { post, request, settled } = await fixture('task')
   await expect(
@@ -345,6 +395,7 @@ it('rejects command chains and refuses delivery after a failed test', async () =
   ).rejects.toThrow(/^400 /)
   const first = await post('jobCreate', { ...request, testCommand: 'git show HEAD:missing-file' })
   const job = await settled(first.id, 'failed')
+  expect(job.parts[0]?.message).toContain('测试未通过')
   expect(job.parts[0]?.steps).toMatchObject([
     { nodeId: 'implement', status: 'completed' },
     { nodeId: 'test-implement', status: 'failed', note: expect.stringContaining('退出码') },
@@ -380,6 +431,42 @@ function automatic(request: WebApi['jobCreate']['request']) {
   return spec
 }
 
+it('streams a read-only snapshot before the worker exits, without authorizing mutations or replaying stdout', async () => {
+  const { post, read, request, snapshot } = await fixture('task', undefined, 'working')
+  const { workspaceId, id, version } = await post('jobCreate', automatic(request))
+  const params = { workspaceId, id }
+  await expect(
+    read('jobActivity', { ...params, workspaceId: snapshot.workspaces[1]!.id }),
+  ).rejects.toThrow(/^400 /)
+  const live = await vi.waitUntil(
+    async () => {
+      const state = await read('jobActivity', params)
+      if (state.runs[0]?.entries.length) return state
+    },
+    { timeout: 15000, interval: 100 },
+  )
+  expect(live.job).toMatchObject({ status: 'running', version })
+  expect(live.job.parts[0]?.steps[0]).toMatchObject({
+    status: 'running',
+    startedAt: expect.any(String),
+  })
+  expect(live.runs[0]).toMatchObject({
+    agentType: agent,
+    phase: 'implement',
+    status: 'running',
+    index: 0,
+    entries: expect.arrayContaining([
+      expect.objectContaining({ kind: 'progress', text: '正在检查订单保存逻辑' }),
+    ]),
+  })
+  expect(JSON.stringify(live)).not.toMatch(
+    /private terminal|internal payload|internal value|runDir|prompt|pidIdentity/u,
+  )
+  expect((await post('jobActivity', params)).runs[0]?.entries).toEqual(live.runs[0]?.entries)
+  await expect(read('jobCancel', { ...params, version })).rejects.toThrow(/^403 /)
+  expect((await post('jobCancel', { ...params, version })).status).toBe('cancelled')
+}, 30000)
+
 it('defaults to autonomous checks and asks the worker for criteria without changing the goal', async () => {
   const { post, request, settled } = await fixture('task', [firstPart])
   const created = await post('jobCreate', { ...automatic(request), criteria: [] })
@@ -388,6 +475,8 @@ it('defaults to autonomous checks and asks the worker for criteria without chang
   expect(job.testStrategy).toBe('auto')
   expect(job.testCommand).toBeUndefined()
   expect(job.criteria).toEqual(firstPart.criteria)
+  const activity = await post('jobActivity', { workspaceId: job.workspaceId, id: job.id })
+  expect(activity.runs.map((r) => r.phase)).toEqual(['planning', 'implement', 'review'])
   const part = job.parts[0]!
   expect(part.instruction).toBe(request.goal)
   expect(part.steps.map((s) => s.nodeId)).toEqual([
@@ -499,6 +588,15 @@ it.each(['pass', 'integration-missing', 'skip', 'command'] as const)(
     if (prepareOnly) expect(job.integration).toBeUndefined()
     else expect(job.integration?.summary).toContain('Combined result')
     expect(await main('log', '-1', '--format=%s')).toBe('base')
+    const history = await post('jobActivity', { workspaceId, id })
+    expect(history.runs.map((r) => [r.phase, r.index])).toEqual([
+      ['planning', undefined],
+      ['implement', 0],
+      ['review', 0],
+      ['implement', 1],
+      ['review', 1],
+      ...(prepareOnly ? [] : [['integrating', undefined]]),
+    ])
     const first = { workspaceId, id, index: 0 }
     if (scenario === 'integration-missing') {
       expect((await post('jobDetail', first)).token).toBeUndefined()

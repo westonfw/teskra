@@ -182,7 +182,7 @@ export async function startWebHost(options: HostOptions) {
         !!services.registry.get(id)?.capabilities.headless &&
         catalog.checks.some((c) => c.agentType === id && c.headless),
       tasks,
-      wake,
+      () => http?.wakeJobs(),
     ))
     function rescan() {
       requireWeb(!closed)
@@ -329,6 +329,8 @@ export async function startWebHost(options: HostOptions) {
         }
         case 'jobList':
           return work.list(webRequests.jobList.parse(body).workspaceId)
+        case 'jobActivity':
+          return work.activity(webRequests.jobActivity.parse(body))
         case 'jobDetail':
           return work.detail(webRequests.jobDetail.parse(body))
         case 'jobCreate':
