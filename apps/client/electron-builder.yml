@@ -1,0 +1,54 @@
+appId: com.teskra.client
+productName: Teskra
+executableName: teskra
+artifactName: Teskra-Client-${version}-${os}-${arch}.${ext}
+directories:
+  output: ../../dist/release
+
+# Only the selector, its preload and client main process use Electron.
+files:
+  - package.json
+  - out/**
+  - '!**/*.map'
+asar: true
+npmRebuild: false
+extraResources:
+  - from: ../../dist/service
+    to: service
+    filter:
+      - LICENSE
+      - package.json
+      - package-lock.json
+      - scripts/web.mjs
+      - bin/**
+      - server/**
+      - web/**
+  # electron-builder's root directory filter always skips a child named
+  # node_modules. Copy from that directory directly, outside app.asar.
+  - from: ../../dist/service/node_modules
+    to: service/node_modules
+    filter:
+      - '**/*'
+      - '!**/.bin/**'
+      - '!.package-lock.json'
+      - '!{better-sqlite3,node-pty}/prebuilds/**'
+      - 'better-sqlite3/prebuilds/${platform}-${arch}.node'
+      - 'better-sqlite3/prebuilds/${platform}musl-${arch}.node'
+      - 'node-pty/prebuilds/${platform}-${arch}/**'
+      - '!**/*.{log,map,pdb,exp,ilk,o,obj,lib,ts,tsx,cpp,h,gyp}'
+      - '!**/{test,tests,__tests__,coverage,.github}/**'
+      - '!{better-sqlite3,node-pty}/{deps,src,third_party,scripts}/**'
+      - '!{better-sqlite3,node-pty}/build/{Debug,Release/obj.target}/**'
+      # Teskra passes the host-selected CLI path to the SDK.
+      - '!@anthropic-ai/claude-agent-sdk-*/**'
+
+win:
+  target: nsis
+nsis:
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+linux:
+  target: AppImage
+  category: Development
+publish: null

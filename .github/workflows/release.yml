@@ -1,59 +1,77 @@
-# ADR-0019: retained only for manual maintenance of the frozen client.
-name: Legacy desktop release
+# Manual candidate builds only. The frozen apps/desktop entry never participates.
+name: Shared Web and client release
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Version override (defaults to the git tag / package.json version)'
-        required: false
+      sign_windows:
+        description: Require a signed Windows installer
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   release:
-    name: windows-latest
-    runs-on: windows-latest
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Resolve Node version from package.json engines
-        id: node
-        shell: bash
-        run: echo "version=$(node -p "require('./package.json').engines.node.match(/\d+/)[0]")" >> "$GITHUB_OUTPUT"
-
-      - name: Setup Node ${{ steps.node.outputs.version }}
-        uses: actions/setup-node@v5
+      - uses: actions/checkout@v5
         with:
-          node-version: ${{ steps.node.outputs.version }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
           cache: npm
-
-      - name: Install dependencies (lockfile-only)
+      - name: Install locked build dependencies
         run: npm ci
-
-      - name: Prepare the legacy Electron runtime
-        run: npm run setup:desktop
-
-      - name: Build → sign (if secrets present) → package → checksum → notes
-        # electron-builder picks up CSC_LINK/CSC_KEY_PASSWORD automatically;
-        # unset secrets leave the env empty and scripts/release.mjs warns and
-        # packages unsigned artifacts instead of failing.
+      - name: Read the release version
+        id: release
+        shell: bash
+        run: |
+          echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: Build and stage the standalone service
+        run: npm run release:web
+      - name: Build the shared client shell
+        run: npm run build:client
+      - name: Install only the service runtime
+        run: npm ci --prefix dist/service --omit=dev --no-audit --no-fund
+      - name: Stage the native Node runtime
+        run: node scripts/stage-client.mjs
+      - name: Package unsigned candidate
+        if: runner.os != 'Windows' || !inputs.sign_windows
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist --workspace "@teskra/client"
+      - name: Sign and verify Windows installer
+        if: runner.os == 'Windows' && inputs.sign_windows
+        shell: pwsh
         env:
           CSC_LINK: ${{ secrets.TESKRA_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.TESKRA_CSC_KEY_PASSWORD }}
-        run: node scripts/release.mjs --target win ${{ inputs.version && format('--version {0}', inputs.version) || '' }}
-
-      - name: Verify checksums
-        run: node scripts/make-checksums.mjs --verify
-
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        run: |
+          if (!$env:CSC_LINK -or !$env:CSC_KEY_PASSWORD) { throw 'Signing credentials are missing' }
+          npm run dist --workspace "@teskra/client"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Get-Item "dist/release/Teskra-Client-*-win-*.exe" -ErrorAction Stop
+          if ((Get-AuthenticodeSignature $installer.FullName).Status -ne 'Valid') { throw 'Invalid installer signature' }
+      - name: Generate and verify the release index
+        shell: bash
+        run: |
+          npm run release:checksums
+          npm run release:checksums -- --verify
+      - uses: actions/upload-artifact@v4
         with:
-          name: teskra-${{ github.ref_name || inputs.version }}
+          name: teskra-${{ steps.release.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: error
           path: |
-            apps/desktop/dist/*.exe
-            apps/desktop/dist/*.blockmap
-            apps/desktop/dist/SHA256SUMS.txt
-            apps/desktop/dist/RELEASE_NOTES.md
+            dist/release/Teskra-Server-*.tar.gz
+            dist/release/Teskra-Client-*-win-*.exe
+            dist/release/Teskra-Client-*-linux-*.AppImage
+            dist/release/release.json
+            dist/release/SHA256SUMS.txt
