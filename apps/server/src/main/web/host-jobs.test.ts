@@ -261,6 +261,13 @@ it('runs an idempotent isolated job and merges the reviewed diff only after conf
   await expect(post('jobMerge', { ...merge, ...other })).rejects.toThrow(/^400 /)
   await expect(post('jobMerge', { ...merge, version: job.version + 1 })).rejects.toThrow(/^400 /)
   await expect(post('jobMerge', { ...merge, token: 'unrelated' })).rejects.toThrow(/^400 /)
+  // Even an unrelated branch pointing at the same commit must not become
+  // the merge destination or trigger an implicit fetch into the saved base.
+  await main('checkout', '-b', 'not-the-target')
+  expect((await post('jobDetail', part)).token).toBeUndefined()
+  await expect(post('jobMerge', merge)).rejects.toThrow(/^400 /)
+  expect(await main('rev-parse', 'refs/heads/main')).toBe(initial)
+  await main('checkout', 'main')
   expect(await main('rev-parse', 'HEAD')).toBe(initial)
   expect(await main('status', '--porcelain')).toBe('')
   expect(await post('jobMerge', merge)).toMatchObject({

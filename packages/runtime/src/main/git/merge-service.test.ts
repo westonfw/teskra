@@ -188,6 +188,41 @@ async function commitAll(fixture: Fixture, cwd: string, message: string) {
 }
 
 describe('MergeService (TASK-046)', () => {
+  it('requires current host authorization and only advances to the confirmed commit', async () => {
+    const fixture = await setup()
+    const tree = await createWorktree(fixture, 'run-confirmed')
+    const request = { worktreeId: tree.id }
+    const head = async (cwd: string) =>
+      (await gitAt(fixture, cwd, 'rev-parse', 'HEAD')).stdout.trim()
+    const base = await head(fixture.repoDir)
+    writeFileSync(join(tree.path, 'feature.txt'), 'reviewed\n')
+    await commitAll(fixture, tree.path, 'Reviewed change')
+    const revision = await head(tree.path)
+    const denied = await fixture.service.merge(request, {
+      revision,
+      async authorize() {
+        throw new Error('grant expired')
+      },
+    })
+    expect(denied).toMatchObject({ ok: false, error: { code: 'MERGE_BLOCKED' } })
+    expect(await head(fixture.repoDir)).toBe(base)
+    expect(requireRecord(fixture.worktrees.getById(tree.id)).state).toBe('ready')
+    const result = await fixture.service.merge(request, {
+      revision,
+      async authorize(record) {
+        expect(record.id).toBe(tree.id)
+        // Simulate an external caller advancing the source after the host
+        // checked it. The Git command must never follow that mutable ref.
+        writeFileSync(join(tree.path, 'feature.txt'), 'later\n')
+        await commitAll(fixture, tree.path, 'Later change')
+      },
+    })
+    expect(requireOk(result).outcome).toBe('merged')
+    expect(await head(fixture.repoDir)).toBe(revision)
+    expect(await head(tree.path)).not.toBe(revision)
+    expect(readFileSync(join(fixture.repoDir, 'feature.txt'), 'utf8')).toBe('reviewed\n')
+  })
+
   it('preserves the worktree, branch and diff when the merge conflicts', async () => {
     const fixture = await setup()
     const worktree = await createWorktree(fixture, 'run-1')

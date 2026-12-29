@@ -310,7 +310,18 @@ export function createMergeService(deps: MergeServiceDeps): MergeService {
         // The checked-out target must still match the preview after the
         // asynchronous Runtime preflight. Never merge a mutable branch name,
         // fetch, auto-stash, or fall back to a three-way merge here.
-        await pin.authorize(worktree)
+        try {
+          await pin.authorize(worktree)
+        } catch {
+          // The host's authorization failure can include private request
+          // context. Keep the Runtime result typed and do not log it.
+          return fail({
+            code: 'MERGE_BLOCKED',
+            message: 'The confirmed merge is no longer authorized.',
+            retryable: true,
+            detail: 'Pinned merge authorization or checkout verification failed.',
+          })
+        }
         const advanced = await git(
           context.data,
           'merge',
@@ -329,11 +340,12 @@ export function createMergeService(deps: MergeServiceDeps): MergeService {
         const head = await git(
           context.data,
           'rev-parse',
-          ['rev-parse', '--verify', 'HEAD'],
+          ['rev-parse', 'HEAD', 'refs/heads/' + worktree.baseBranch],
           context.data.repoCwd,
         )
         if (!head.ok) return head
-        if (head.data.stdout.trim() !== pin.revision)
+        const [checkedOut, target, ...extra] = head.data.stdout.trim().split(/\r?\n/u)
+        if (checkedOut !== pin.revision || target !== pin.revision || extra.length)
           return fail({
             code: 'MERGE_BLOCKED',
             message: 'Merge outcome requires verification.',

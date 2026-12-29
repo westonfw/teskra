@@ -14,7 +14,8 @@ import { fingerprint } from '../native/resources'
 import type { RuntimeServices } from '@teskra/runtime/runtime/compose'
 import type { TeskraRuntime } from '@teskra/runtime/runtime/facade'
 import { latestCriterionScores } from '@teskra/runtime/workflows/criteria-gate-step-executor'
-import { requireWeb, unwrap } from './common'
+import { requireWeb, unwrap, WebFault } from './common'
+import { deliveryHeads } from './delivery-guard'
 import { strategy } from './job-tests'
 import type { createWebReview } from './review'
 
@@ -115,6 +116,16 @@ function verified(summary: FullWorkflowRunSummary, part: Part, tree: Worktree, m
   )
 }
 
+// Never expose this record to the browser. A team stage can include earlier
+// siblings, so the commit to deliver may differ from the reviewed child HEAD.
+interface JobPin {
+  tree: Worktree
+  base: string
+  revision: string
+  target: string
+  stamp: string
+}
+
 export function createJobDelivery(
   runtime: TeskraRuntime,
   services: RuntimeServices,
@@ -167,7 +178,7 @@ export function createJobDelivery(
     version: number,
     payload: JobPayload,
     index: number,
-  ): Promise<WebJobDetail> {
+  ): Promise<{ detail: WebJobDetail; pin?: JobPin }> {
     const part = payload.parts[index]
     requireWeb(part)
     const mode = strategy(payload.spec)
@@ -179,9 +190,13 @@ export function createJobDelivery(
     const next = payload.parts.findIndex((p) => p.status !== 'merged')
     const stage = payload.integrationStages?.[index]
     const ready = !!stage && next === index && payload.integrationBase === base
-    const diff = await review.diff(tree, ready ? { from: base, to: stage } : undefined)
     const preflight = unwrap(await runtime.worktree.preflight({ worktreeId: tree.id }))
     requireWeb(preflight.worktreeId === tree.id)
+    const target = ready ? stage : revision
+    const committed =
+      ready ||
+      (preflight.status === 'pass' && tree.state === 'ready' && part.reviewedHead === revision)
+    const diff = await review.diff(tree, committed ? { from: base, to: target } : undefined)
     const alignable =
       ready &&
       preflight.checks.some(
@@ -253,59 +268,118 @@ export function createJobDelivery(
       part.status === 'passed' &&
       approved &&
       integrated &&
+      (!payload.integrationStages || ready) &&
       (mode !== 'auto' || autoPassed) &&
       (preflight.status === 'pass' ||
         (alignable &&
           preflight.checks.every((c) => c.outcome !== 'failed' || c.id === 'base-branch')))
     ) {
+      let heads
+      try {
+        heads = await deliveryHeads(services, root, tree)
+      } catch (error) {
+        if (!(error instanceof WebFault)) throw error
+        checks.push({ label: '分支与工作区状态', outcome: 'failed', reason: error.message })
+        return { detail }
+      }
       requireWeb(
-        (await head(root, tree, baseRef)) === base &&
+        heads.base === base &&
+          heads.revision === revision &&
           (await fingerprint(services, root, tree)) === stamp,
         '分支已变化，请重新预览。',
       )
-      detail.token = digest([root.id, id, version, index, tree.id, stamp, base, stage, detail])
+      detail.token = digest([
+        root.id,
+        id,
+        version,
+        index,
+        tree.id,
+        stamp,
+        base,
+        revision,
+        target,
+        detail,
+      ])
+      return { detail, pin: { tree, base, revision, target, stamp } }
     }
-    return detail
+    return { detail }
   }
   async function baseHead(root: Workspace, baseBranch: string) {
     return head(root, { path: root.path }, 'refs/heads/' + baseBranch)
   }
-  // Called only after the exact integration preview has been confirmed.
-  // Normal merge preflight runs again on this checkout. Never force a merge.
-  async function align(root: Workspace, payload: JobPayload, index: number, authorize: () => void) {
-    const part = payload.parts[index]
-    const stage = payload.integrationStages?.[index]
-    requireWeb(
-      part &&
-        stage &&
-        payload.integrationBase &&
-        index === payload.parts.findIndex((p) => p.status !== 'merged'),
-    )
-    const { tree, revision, passed } = await inspect(root, part, strategy(payload.spec))
-    requireWeb(
-      passed && tree.state === 'ready' && (revision === part.reviewedHead || revision === stage),
-    )
-    const git = async (args: string[]) => {
-      const result = unwrap(
-        await services.commands.run({
-          command: 'git',
-          runtime: unwrap(services.runtimeFor(root.runtime)),
-          cwd: tree.path,
-          args,
-          timeoutMs: 15000,
-        }),
+
+  async function merge(root: Workspace, pin: JobPin, authorize: () => void) {
+    const { tree, base, revision, target } = pin
+    const stale = '验收结果或分支已变化，请重新预览。'
+    async function recheck(expected: string) {
+      const stamp = await fingerprint(services, root, tree)
+      const heads = await deliveryHeads(services, root, tree)
+      const current = unwrap(services.repositories.worktrees.getById(tree.id))
+      requireWeb(
+        current &&
+          current.workspaceId === root.id &&
+          current.state === 'ready' &&
+          current.runId === tree.runId &&
+          !current.archivedAt &&
+          current.isolation === 'worktree' &&
+          current.path === tree.path &&
+          current.branch === tree.branch &&
+          current.baseBranch === tree.baseBranch &&
+          heads.base === base &&
+          heads.revision === expected &&
+          (expected !== revision || stamp === pin.stamp),
+        stale,
       )
-      requireWeb(result.exitCode === 0, '无法安全快进至预览的集成提交，请核对分支。')
+      authorize()
     }
-    await git(['merge-base', '--is-ancestor', payload.integrationBase, stage])
-    await git(['merge-base', '--is-ancestor', revision, stage])
-    requireWeb(
-      (await baseHead(root, tree.baseBranch)) === payload.integrationBase,
-      '准备合并后目标分支已变化。',
+    if (target !== revision) {
+      // Only align a clean, unchanged team checkout to the tested stage.
+      const git = async (args: string[]) => {
+        const result = unwrap(
+          await services.commands.run({
+            command: 'git',
+            runtime: unwrap(services.runtimeFor(root.runtime)),
+            cwd: tree.path,
+            args,
+            timeoutMs: 15000,
+          }),
+        )
+        requireWeb(result.exitCode === 0, '无法安全快进至预览的集成提交，请核对分支。')
+      }
+      await git(['merge-base', '--is-ancestor', base, target])
+      await git(['merge-base', '--is-ancestor', revision, target])
+      await recheck(revision)
+      await git([
+        'merge',
+        '--ff-only',
+        '--no-autostash',
+        '--no-squash',
+        '--no-overwrite-ignore',
+        '--',
+        target,
+      ])
+    }
+    const result = await runtime.worktree.merge(
+      { worktreeId: tree.id },
+      {
+        revision: target,
+        async authorize(record) {
+          requireWeb(
+            record.id === tree.id &&
+              record.workspaceId === root.id &&
+              record.path === tree.path &&
+              record.branch === tree.branch &&
+              record.baseBranch === tree.baseBranch,
+            stale,
+          )
+          // The Runtime preflight is asynchronous. Recheck the exact pair of
+          // commits and the device grant after it, immediately before writing.
+          await recheck(target)
+        },
+      },
     )
-    authorize()
-    if (revision !== stage) await git(['merge', '--ff-only', '--', stage])
-    requireWeb((await head(root, tree, 'HEAD')) === stage)
+    requireWeb(result.ok, '未确认合并成功。请核对主机分支、提交及设备授权，再重新预览。')
+    return result.data
   }
-  return { seal, preview, baseHead, align }
+  return { seal, preview, baseHead, merge }
 }

@@ -698,27 +698,40 @@ export function createWebJobs(
     track(abort(row.id))
     return project(next)
   }
-  function detail(request: WebApi['jobDetail']['request']) {
+  async function detail(request: WebApi['jobDetail']['request']) {
     const { root, row, payload } = load(request)
-    return delivery.preview(root, row.id, row.version, payload, request.index)
+    return (await delivery.preview(root, row.id, row.version, payload, request.index)).detail
   }
   async function merge(request: WebApi['jobMerge']['request'], authorize: () => void) {
     const { workspaceId, index, token } = request
     requireWeb(!merging.has(workspaceId), '仓库正在合并，请稍后重新预览。')
     merging.add(workspaceId)
     try {
-      const preview = await detail(request)
-      requireWeb(request.confirm && preview.token === token, '验收结果或分支已变化，请重新预览。')
-      const { row, payload, root: rootForMerge } = load(request)
+      const { root, row, payload } = load(request)
+      const { detail: preview, pin } = await delivery.preview(
+        root,
+        row.id,
+        row.version,
+        payload,
+        index,
+      )
+      requireWeb(
+        request.confirm && pin && preview.token === token,
+        '验收结果或分支已变化，请重新预览。',
+      )
       const part = payload.parts[index]
       requireWeb(part?.worktreeId && part.status === 'passed' && payload.status === 'passed')
-      authorize()
-      repo.transaction(() => undefined)
-      if (payload.integrationStages) {
-        await delivery.align(rootForMerge, payload, index, authorize)
+      const authorizeWrite = () => {
+        const current = load(request)
+        requireWeb(
+          !stopped && current.root.path === root.path && current.row.version === row.version,
+          stale,
+        )
+        repo.transaction(() => undefined)
         authorize()
       }
-      const result = unwrap(await runtime.worktree.merge({ worktreeId: part.worktreeId }))
+      authorizeWrite()
+      const result = await delivery.merge(root, pin, authorizeWrite)
       requireWeb(result.worktreeId === part.worktreeId)
       part.status = result.outcome
       if (result.outcome === 'conflict') {

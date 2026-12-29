@@ -62,7 +62,7 @@ export function createSessionDelivery(
     // A user may have committed manually in their own terminal. Preview
     // accepts that revision but never updates the session's resume guard.
     const fingerprint = await checkGuard(services, sessions.store, s, root, tree, true)
-    const {revision,base}=await deliveryHeads(services,root,tree)
+    const { revision, base } = await deliveryHeads(services, root, tree)
     requireWeb(revision !== base, '没有需要合并的新提交。')
     return {
       revision,
