@@ -26,6 +26,7 @@ import nativeSessionsSql from './migrations/020_native_sessions.sql?raw'
 import nativeApprovalSql from './migrations/021_native_approval.sql?raw'
 import mailboxSql from './migrations/022_mailbox.sql?raw'
 import nativeSessionModelSql from './migrations/023_native_session_model.sql?raw'
+import webJobsSql from './migrations/024_web_jobs.sql?raw'
 
 /**
  * The canonical migration chain (TASK-006). The .sql files under
@@ -85,6 +86,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 21, name: '021_native_approval', sql: nativeApprovalSql },
   { version: 22, name: '022_mailbox', sql: mailboxSql },
   { version: 23, name: '023_native_session_model', sql: nativeSessionModelSql },
+  { version: 24, name: '024_web_jobs', sql: webJobsSql },
 ]
 
 /** Brings the database schema up to the latest known version. */

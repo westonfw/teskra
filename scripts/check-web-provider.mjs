@@ -9,6 +9,8 @@ if (
     '--inspect',
     '--live',
     '--live-model',
+    '--live-job',
+    '--live-plan',
     '--controls',
     '--interrupt',
     '--browser',
@@ -16,7 +18,7 @@ if (
   ].includes(mode)
 )
   throw new Error(
-    'Select an agent and --list, --inspect, --live, --live-model, --browser, --browser-model, --controls or --interrupt.',
+    'Select an agent and --list, --inspect, --live, --live-model, --live-job, --live-plan, --browser, --browser-model, --controls or --interrupt.',
   )
 await runWebFixture(undefined, async ({ host, origin, root }) => {
   if (mode === '--browser' || mode === '--browser-model') {
@@ -89,6 +91,78 @@ await runWebFixture(undefined, async ({ host, origin, root }) => {
   }
   if (!snapshot.agents.some((a) => a.agentType === agentType)) throw new Error('Agent unavailable')
   const workspaceId = snapshot.workspaces[0].id
+  if (mode === '--live-plan') {
+    const job = await post('jobCreate', {
+      workspaceId,
+      operationId: randomUUID(),
+      mode: 'team',
+      leader: agentType,
+      workers: [agentType],
+      reviewers: [agentType],
+      goal: 'Plan two independent documentation changes, one to README.md and one to a new guide.md. Do not implement.',
+      criteria: ['Plan both documents.'],
+      testCommand: 'git status --short',
+      maxRounds: 1,
+    })
+    const deadline = Date.now() + 120000
+    let draft = job
+    while (draft.status === 'planning' && Date.now() < deadline) {
+      await delay(1500)
+      draft = (await post('jobList', { workspaceId }))[0]
+    }
+    await post('jobCancel', { workspaceId, id: job.id, version: draft.version })
+    if (
+      draft.status !== 'planned' ||
+      !draft.parts.length ||
+      draft.parts.some((p) => p.status !== 'queued' || p.taskId)
+    )
+      throw new Error('No usable planning handoff.')
+    console.log('Received valid plan. Cancelled before execution.')
+    return
+  }
+  if (mode === '--live-job') {
+    const scope = { workspaceId }
+    let job = await post('jobCreate', {
+      ...scope,
+      operationId: randomUUID(),
+      mode: 'task',
+      goal: 'Create a plain text file named result.txt containing only the word demo. Do not change other project files. Follow the Teskra handoff protocol.',
+      criteria: ['result.txt contains only demo, ignoring the final newline.'],
+      testCommand: 'git show HEAD:result.txt',
+      workers: [agentType],
+      reviewers: [agentType],
+      maxRounds: 1,
+    })
+    const deadline = Date.now() + 180000
+    let previous = ''
+    while (job.status === 'running' && Date.now() < deadline) {
+      await delay(1500)
+      job = (await post('jobList', scope))[0]
+      const progress = JSON.stringify(job.parts[0].steps.map((s) => [s.nodeId, s.status, s.note]))
+      if (progress !== previous) console.log(progress)
+      previous = progress
+    }
+    const info = { ...scope, id: job.id, index: 0 }
+    if (job.status === 'running')
+      await post('jobCancel', { ...scope, id: job.id, version: job.version })
+    if (job.status !== 'passed')
+      throw new Error('Task did not pass: ' + (job.parts[0].message ?? job.status))
+    const preview = await post('jobDetail', info)
+    if (!preview.token)
+      console.log(
+        'Blocked checks',
+        preview.checks.filter((c) => c.outcome === 'failed').map((c) => c.label),
+      )
+    if (
+      !preview.token ||
+      !preview.diff.includes('+demo') ||
+      !preview.scores.length ||
+      !preview.scores.every((s) => s.result === 'pass')
+    )
+      throw new Error('Delivery preview or scores missing.')
+    console.log('Live task, test, review, criteria and delivery preview passed.')
+    return
+  }
   let model
   if (mode === '--inspect' || mode === '--live-model') {
     const info = await post('inspectAgent', { agentType, workspaceId })

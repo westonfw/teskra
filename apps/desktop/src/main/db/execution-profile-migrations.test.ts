@@ -78,7 +78,11 @@ describe('migration 014 (TASK-110)', () => {
     const upgraded = migrateDatabase(db)
     expect(upgraded).toEqual({
       ok: true,
-      data: { fromVersion: 13, toVersion: 23, applied: [14, 15, 16, 17, 18, 19, 20, 21, 22, 23] },
+      data: {
+        fromVersion: 13,
+        toVersion: 24,
+        applied: [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+      },
     })
     expect(
       db
@@ -95,7 +99,7 @@ describe('migration 014 (TASK-110)', () => {
     const db = migratedDb()
     expect(migrateDatabase(db)).toEqual({
       ok: true,
-      data: { fromVersion: 23, toVersion: 23, applied: [] },
+      data: { fromVersion: 24, toVersion: 24, applied: [] },
     })
   })
 

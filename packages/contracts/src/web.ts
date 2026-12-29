@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ipcIdSchema as id, ipcTextSchema as text, IPC_PATH_MAX } from './limits'
 import type { NativePage, NativeSession } from './native-session'
+import { webJobRequests, type WebJobResponses } from './web-jobs'
 
 import { mailDispatchInputSchema, type MailDispatch } from './mailbox'
 const mail = { workspaceId: id, id, attempt: z.int().positive() }
@@ -21,6 +22,7 @@ const selection = {
   accountProfileId: id.optional(),
 }
 export const webRequests = {
+  ...webJobRequests,
   mailTasks: z.strictObject({ workspaceId: id }),
   mailList: z.strictObject({ workspaceId: id }),
   mailDispatch: mailDispatchInputSchema,
@@ -98,7 +100,7 @@ export interface WebSnapshot {
   }[]
   sessions: NativeSession[]
 }
-interface Responses {
+interface Responses extends WebJobResponses {
   mailTasks: { id: string; title: string }[]
   mailList: MailDispatch[]
   mailDispatch: MailDispatch

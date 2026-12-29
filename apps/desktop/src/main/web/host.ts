@@ -16,6 +16,7 @@ import { createNativeController, publicSession } from '../native/controller'
 import { discoverAgents, type AgentTarget } from '../native/resources'
 import type { openNativeProvider, probeNativeProvider } from '../native/providers'
 import { createMailbox } from '../native/mailbox'
+import { createWebJobs } from './jobs'
 import { createWebReview } from './review'
 import { createWebTerminals } from './terminal'
 import { createWebHttp } from './http'
@@ -65,6 +66,7 @@ export async function startWebHost(options: HostOptions) {
   const runtime = composed.data
   const tasks = new Set<Promise<unknown>>()
   const requests = new Set<Promise<unknown>>()
+  let jobs: ReturnType<typeof createWebJobs> | undefined
   let mailbox: ReturnType<typeof createMailbox> | undefined
   let http: ReturnType<typeof createWebHttp> | undefined
   let controller: ReturnType<typeof createNativeController> | undefined
@@ -76,6 +78,7 @@ export async function startWebHost(options: HostOptions) {
   }
   async function drain() {
     closed = true
+    jobs?.stop()
     mailbox?.stop()
     // Stop admission before yielding. Server.close only drains sockets; a
     // disconnected request may still be finishing a worktree or decision.
@@ -169,6 +172,18 @@ export async function startWebHost(options: HostOptions) {
     const tty = (terminals = createWebTerminals(services, sessions))
     const review = createWebReview(runtime, services)
     const inbox = (mailbox = createMailbox(services.db, runtime, services.autoCommit))
+    const work = (jobs = createWebJobs(
+      runtime,
+      services,
+      review,
+      roots,
+      sessions.workspace,
+      (id) =>
+        !!services.registry.get(id)?.capabilities.headless &&
+        catalog.checks.some((c) => c.agentType === id && c.headless),
+      tasks,
+      wake,
+    ))
     function rescan() {
       requireWeb(!closed)
       scanning ??= scan(true)
@@ -312,6 +327,22 @@ export async function startWebHost(options: HostOptions) {
             authorize,
           )
         }
+        case 'jobList':
+          return work.list(webRequests.jobList.parse(body).workspaceId)
+        case 'jobDetail':
+          return work.detail(webRequests.jobDetail.parse(body))
+        case 'jobCreate':
+          authorize()
+          return work.create(webRequests.jobCreate.parse(body))
+        case 'jobStart':
+          authorize()
+          return work.start(webRequests.jobStart.parse(body))
+        case 'jobCancel':
+          authorize()
+          return work.cancel(webRequests.jobCancel.parse(body))
+        case 'jobMerge':
+          authorize()
+          return work.merge(webRequests.jobMerge.parse(body), authorize)
         case 'mailTasks': {
           const r = webRequests.mailTasks.parse(body)
           sessions.workspace(r.workspaceId)

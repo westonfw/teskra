@@ -5900,6 +5900,28 @@ BEGIN
 END;
 ```
 
+## 024_web_jobs.sql — Web 任务与团队执行记录
+
+`web_jobs` 记录从网页发起的一次任务或团队执行。工作区内的操作 ID 唯一，宿主通过
+`request_key` 核对重试与原请求是否一致。`payload_json` 保存参与者、子任务绑定和执行状态，
+结构由 Web 服务校验。创建时版本为 1，后续更新须匹配当前版本及宿主代次，写入时版本递增。
+宿主重启后按工作区读取全部记录进行对账。删除工作区时级联清除所属执行记录。
+
+```sql
+CREATE TABLE web_jobs (
+  id TEXT PRIMARY KEY NOT NULL,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  operation_id TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK(version > 0),
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_web_jobs_operation ON web_jobs(workspace_id, operation_id);
+CREATE INDEX idx_web_jobs_workspace ON web_jobs(workspace_id, created_at DESC);
+```
+
 ## 外键与删除策略（全表汇总）
 
 原文有 4 处关联缺少显式 FK 与删除策略，此处补齐：

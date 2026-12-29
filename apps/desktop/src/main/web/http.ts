@@ -27,7 +27,17 @@ interface WebOptions {
 
 const MINUTE = 60_000
 const BODY_LIMIT = 512 * 1024
-const readMethods = new Set(['state', 'logout', 'read', 'files', 'diff', 'mailList', 'mailTasks'])
+const readMethods = new Set([
+  'state',
+  'logout',
+  'read',
+  'files',
+  'diff',
+  'jobList',
+  'jobDetail',
+  'mailList',
+  'mailTasks',
+])
 const token = () => randomBytes(32).toString('base64url')
 const policy = [
   "default-src 'none'",

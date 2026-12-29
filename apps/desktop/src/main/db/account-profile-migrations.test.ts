@@ -84,8 +84,8 @@ describe('migrations 012/013 (TASK-095)', () => {
       ok: true,
       data: {
         fromVersion: 11,
-        toVersion: 23,
-        applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+        toVersion: 24,
+        applied: [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
       },
     })
 
@@ -129,7 +129,7 @@ describe('migrations 012/013 (TASK-095)', () => {
   it('is re-runnable: a second migrateDatabase applies nothing', () => {
     const db = migratedDb()
     const second = migrateDatabase(db)
-    expect(second).toEqual({ ok: true, data: { fromVersion: 23, toVersion: 23, applied: [] } })
+    expect(second).toEqual({ ok: true, data: { fromVersion: 24, toVersion: 24, applied: [] } })
   })
 
   it('passes foreign_key_check after migrating with rows in place', () => {

@@ -823,6 +823,34 @@ const SCHEMA: Record<string, TableSpec> = {
       { name: 'idx_mail_run', unique: true, partial: true, columns: ['run_id'] },
     ],
   },
+  web_jobs: {
+    source: '§139.1 migration 024',
+    columns: [
+      ['id', 'TEXT', 1, null, 1],
+      ['workspace_id', 'TEXT', 1, null, 0],
+      ['operation_id', 'TEXT', 1, null, 0],
+      ['request_key', 'TEXT', 1, null, 0],
+      ['version', 'INTEGER', 1, null, 0],
+      ['payload_json', 'TEXT', 1, null, 0],
+      ['created_at', 'TEXT', 1, null, 0],
+      ['updated_at', 'TEXT', 1, null, 0],
+    ],
+    foreignKeys: [{ from: 'workspace_id', table: 'workspaces', to: 'id', onDelete: 'CASCADE' }],
+    indexes: [
+      {
+        name: 'idx_web_jobs_operation',
+        unique: true,
+        partial: false,
+        columns: ['workspace_id', 'operation_id'],
+      },
+      {
+        name: 'idx_web_jobs_workspace',
+        unique: false,
+        partial: false,
+        columns: ['workspace_id', 'created_at'],
+      },
+    ],
+  },
   pending_decisions: {
     source: '§139.1 lines 5695–5728 (migration 019, TASK-128)',
     columns: [
