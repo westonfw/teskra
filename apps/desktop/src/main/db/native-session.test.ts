@@ -57,6 +57,49 @@ function start() {
 }
 
 describe('native session journal', () => {
+  it('keeps the provider default and thread for sessions created before migration 023', () => {
+    const old = new Database(':memory:')
+    try {
+      old.pragma('foreign_keys=ON')
+      expect(
+        runMigrations(
+          old,
+          MIGRATIONS.filter((m) => m.version <= 22),
+        ).ok,
+      ).toBe(true)
+      old.exec(`
+        INSERT INTO workspaces(id,name,runtime_kind,path,created_at,updated_at)
+          VALUES ('w','a','windows','/a','${at}','${at}');
+        INSERT INTO native_sessions(id,workspace_id,worktree_id,agent_type,identity,provider_session_id,title,status,created_at)
+          VALUES ('s','w','wt','agent','host/home','thread','Existing','idle','${at}');
+      `)
+      expect(migrateDatabase(old).ok).toBe(true)
+      const session = createSessionStore(old).get(s)
+      expect(session.providerSessionId).toBe('thread')
+      expect(session.model).toBeUndefined()
+      expect(() => old.exec("UPDATE native_sessions SET model='other'")).toThrow(/cannot change/)
+      expect(old.pragma('foreign_key_check')).toEqual([])
+    } finally {
+      old.close()
+    }
+  })
+
+  it('binds the chosen model at creation and retains it through replay and recovery', () => {
+    const host = createSessionStore(db)
+    for (const model of ['', 'x'.repeat(257)])
+      expect(() => host.create({ ...create, model })).toThrow(/CHECK/)
+    const model = 'provider/model-v2'
+    expect(host.create({ ...create, model }).model).toBe(model)
+    host.enqueue(s, 1, 'first', 'hello')
+    const next = createSessionStore(db)
+    next.recover()
+    expect(next.list('w')[0]?.model).toBe(model)
+    expect(next.read(s, 0).session.model).toBe(model)
+    expect(() => db.exec("UPDATE native_sessions SET model='other'")).toThrow(/cannot change/)
+    expect(() => db.exec('UPDATE native_sessions SET model=NULL')).toThrow(/cannot change/)
+    expect(next.get(s).model).toBe(model)
+  })
+
   it('upgrades existing rows without rewriting their execution history or approval uniqueness', () => {
     expect(db.prepare('SELECT prompt FROM agent_runs').get()).toEqual({ prompt: 'old prompt' })
     expect(db.prepare('SELECT title FROM tasks WHERE id=?').get('task')).toEqual({ title: 'Task' })

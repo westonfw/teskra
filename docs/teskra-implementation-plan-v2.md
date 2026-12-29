@@ -5885,6 +5885,21 @@ CREATE UNIQUE INDEX idx_mail_workflow ON mail_attempts(workflow_run_id) WHERE wo
 CREATE INDEX idx_mail_running ON mail_attempts(status) WHERE status='running';
 ```
 
+## 023_native_session_model.sql — 原生会话的模型选择
+
+`native_sessions.model` 记录用户创建会话时指定的模型 ID。未指定模型的会话和迁移前的会话
+均保留 `NULL`，由提供方沿用原有默认行为。恢复和继续对话时复用创建时的选择，切换模型需新建会话。
+
+```sql
+ALTER TABLE native_sessions ADD COLUMN model TEXT CHECK(length(model) BETWEEN 1 AND 256);
+CREATE TRIGGER native_session_model_immutable
+BEFORE UPDATE OF model ON native_sessions
+WHEN NEW.model IS NOT OLD.model
+BEGIN
+  SELECT RAISE(ABORT, 'Native session model cannot change');
+END;
+```
+
 ## 外键与删除策略（全表汇总）
 
 原文有 4 处关联缺少显式 FK 与删除策略，此处补齐：

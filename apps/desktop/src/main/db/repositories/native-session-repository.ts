@@ -20,7 +20,14 @@ const QUEUE_SIZE = 64
 
 type CreateSession = Pick<
   NativeSession,
-  'id' | 'workspaceId' | 'worktreeId' | 'taskId' | 'agentType' | 'accountProfileId' | 'title'
+  | 'id'
+  | 'workspaceId'
+  | 'worktreeId'
+  | 'taskId'
+  | 'agentType'
+  | 'model'
+  | 'accountProfileId'
+  | 'title'
 > & { identity: string }
 type Outcome = 'completed' | 'interrupted' | 'failed' | 'uncertain'
 type Delivery = 'accepted' | 'rejected' | 'uncertain'
@@ -37,7 +44,7 @@ interface Binding {
 
 const projection = `
  SELECT s.id, s.workspace_id AS workspaceId, s.worktree_id AS worktreeId,
-   s.task_id AS taskId, s.agent_type AS agentType, s.account_profile_id AS accountProfileId,
+   s.task_id AS taskId, s.agent_type AS agentType, s.model, s.account_profile_id AS accountProfileId,
    s.provider_session_id AS providerSessionId, h.epoch, s.title, s.status, s.seq,
    t.id AS turnId, (SELECT COUNT(*) FROM native_operations o
        WHERE o.session_id=s.id AND o.status='queued') AS queued
@@ -45,11 +52,12 @@ const projection = `
  LEFT JOIN native_turns t ON t.session_id=s.id AND t.status='working'`
 
 function project(row: Record<string, unknown>): NativeSession {
-  const { accountProfileId, taskId, providerSessionId, ...fields } = row
+  const { accountProfileId, taskId, model, providerSessionId, ...fields } = row
   return nativeSessionSchema.parse({
     ...fields,
     accountProfileId: accountProfileId ?? undefined,
     taskId: taskId ?? undefined,
+    model: model ?? undefined,
     providerSessionId: providerSessionId ?? undefined,
   })
 }
@@ -220,8 +228,8 @@ export function createNativeSessionRepository(db: Database.Database) {
             )
           db.prepare(
             `INSERT INTO native_sessions
-          (id,workspace_id,worktree_id,task_id,account_profile_id,agent_type,title,identity,status,created_at)
-          VALUES (?,?,?,?,?,?,?,?,'idle',?)`,
+          (id,workspace_id,worktree_id,task_id,account_profile_id,agent_type,model,title,identity,status,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,'idle',?)`,
           ).run(
             input.id,
             input.workspaceId,
@@ -229,6 +237,7 @@ export function createNativeSessionRepository(db: Database.Database) {
             input.taskId ?? null,
             input.accountProfileId ?? null,
             input.agentType,
+            input.model ?? null,
             input.title,
             input.identity,
             nowIso(),

@@ -668,7 +668,7 @@ const SCHEMA: Record<string, TableSpec> = {
     indexes: [],
   },
   native_sessions: {
-    source: '§139.1 migration 020 (TASK-148/149)',
+    source: '§139.1 migrations 020, 023',
     columns: [
       ['id', 'TEXT', 1, null, 1],
       ['workspace_id', 'TEXT', 1, null, 0],
@@ -684,6 +684,7 @@ const SCHEMA: Record<string, TableSpec> = {
       ['seq', 'INTEGER', 1, '0', 0],
       ['pending_request_id', 'TEXT', 0, null, 0],
       ['created_at', 'TEXT', 1, null, 0],
+      ['model', 'TEXT', 0, null, 0],
     ],
     foreignKeys: [
       { from: 'task_id', table: 'tasks', to: 'id', onDelete: 'SET NULL' },
