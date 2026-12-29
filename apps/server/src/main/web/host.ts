@@ -1,3 +1,4 @@
+import { WEB_PROTOCOL_VERSION } from '@teskra/contracts/web-protocol'
 import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { once } from 'node:events'
@@ -239,7 +240,7 @@ export async function startWebHost(options: HostOptions) {
         .filter((s) => visible.has(s.workspaceId))
         .map(publicSession)
       return {
-        version: 1,
+        version: WEB_PROTOCOL_VERSION,
         role,
         toolRevision,
         defaultAgent: config.defaultAgent,

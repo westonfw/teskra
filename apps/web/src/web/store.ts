@@ -1,3 +1,4 @@
+import { WEB_PROTOCOL_VERSION } from '@teskra/contracts/web-protocol'
 import { create } from 'zustand'
 import type { NativeEvent, WebSnapshot } from '@teskra/contracts'
 import { call, errorMessage, expireConnection, type ResponseOf } from './client'
@@ -72,7 +73,7 @@ function clear(issue: string | null) {
   set({ ...initial, connecting: false, issue })
 }
 function install(host: WebSnapshot) {
-  if (host.version !== 1) {
+  if (host.version !== WEB_PROTOCOL_VERSION) {
     clear('工作台与主机协议版本不兼容，请更新后重试。')
     return
   }

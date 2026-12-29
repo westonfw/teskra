@@ -15,6 +15,12 @@ function send(frame: CompanionFrame) {
 }
 async function main() {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  // The selector may exit while the runtime is still starting. Treat a
+  // closed pipe as a shutdown request and let the host release the data lock.
+  const stop = () => input.close()
+  process.stdout.on('error', stop)
+  process.once('SIGTERM', stop)
+  process.once('SIGINT', stop)
   const lines = input[Symbol.asyncIterator]()
   const host = await startWebHost({
     origin: localOrigin,
@@ -22,9 +28,6 @@ async function main() {
     workspaces: [],
     trust: false,
   })
-  const stop = () => input.close()
-  process.once('SIGTERM', stop)
-  process.once('SIGINT', stop)
   let last = 0
   const timer = setInterval(() => {
     try {

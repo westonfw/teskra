@@ -1,4 +1,4 @@
-# ADR-0019: Web and shared Runtime only. Windows remains the required gate.
+# ADR-0020: Web, Runtime and static checks for the new client. Windows remains the required gate.
 name: CI
 
 on:
@@ -44,6 +44,9 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Typecheck and bundle the optional client without starting Electron
+        run: npm run typecheck:client && npm run build:client
 
       - name: Lint
         run: npm run lint

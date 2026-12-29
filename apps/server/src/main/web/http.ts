@@ -1,3 +1,4 @@
+import { WEB_PROTOCOL_VERSION } from '@teskra/contracts/web-protocol'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, realpath } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -235,7 +236,7 @@ export function createWebHttp(options: WebOptions) {
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('X-Frame-Options', 'DENY')
-    res.setHeader('X-Teskra-Protocol', '1')
+    res.setHeader('X-Teskra-Protocol', String(WEB_PROTOCOL_VERSION))
     res.setHeader('Cache-Control', 'no-store')
     const path = req.url ?? ''
     const peer = req.socket.remoteAddress
@@ -264,7 +265,7 @@ export function createWebHttp(options: WebOptions) {
       return
     }
     check(req.method === 'POST', 405)
-    check(req.headers['x-teskra-version'] === '1', 426, '协议版本不兼容。')
+    check(req.headers['x-teskra-version'] === String(WEB_PROTOCOL_VERSION), 426, '协议版本不兼容。')
     const method = methodFor(path)
     if (method !== 'pair') check(current(req), 401)
     const body = await readBody(req, method)

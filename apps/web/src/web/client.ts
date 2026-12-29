@@ -1,3 +1,4 @@
+import { WEB_PROTOCOL_VERSION } from '@teskra/contracts/web-protocol'
 import type { IpcResult, WebApi } from '@teskra/contracts'
 
 type Method = keyof WebApi
@@ -33,12 +34,23 @@ export async function call<M extends Method>(
       mode: 'same-origin',
       redirect: 'error',
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', 'X-Teskra-Version': '1' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Teskra-Version': String(WEB_PROTOCOL_VERSION),
+      },
       body: JSON.stringify(request),
       signal: AbortSignal.any([
         active.signal,
         AbortSignal.timeout(
-          ['projectCreate', 'projectScan', 'projectAdd', 'sessionMerge'].includes(method)
+          [
+            'projectCreate',
+            'projectScan',
+            'projectAdd',
+            'sessionMerge',
+            'sessionPreview',
+            'jobDetail',
+            'jobMerge',
+          ].includes(method)
             ? 150000
             : 30000,
         ),

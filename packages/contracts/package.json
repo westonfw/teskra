@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./web-protocol": "./src/web-protocol.ts",
     "./companion": "./src/companion.ts",
     "./session-lab": "./src/session-lab.ts"
   },

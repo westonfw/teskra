@@ -15,6 +15,7 @@ export default defineConfig({
     include: [
       'packages/*/src/**/*.test.{ts,tsx}',
       'apps/server/src/**/*.test.ts',
+      'apps/client/src/connection.test.ts',
       'apps/web/src/**/*.test.{ts,tsx}',
       'scripts/web.test.mjs',
       'scripts/check-task-docs.test.mjs',

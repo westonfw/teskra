@@ -138,7 +138,7 @@ export async function createWebProjects(
         if (w.trustLevel !== 'trusted') {
           requireWeb(
             trust,
-            '该工作区尚未受信任。确认可以执行项目内容后，使用 --trust 或在桌面中信任。',
+            '该工作区尚未受信任。确认可以执行项目内容后，使用 --trust 或从网页「项目管理」导入并确认信任。',
           )
           w = unwrap(runtime.workspace.updateTrust({ id: w.id, trustLevel: 'trusted' }))
         }

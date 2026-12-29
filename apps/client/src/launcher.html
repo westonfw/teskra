@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'"
+    />
+    <title>连接工作台 · Teskra</title>
+    <link rel="stylesheet" href="./launcher.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+          <path fill="currentColor" d="M2 4h29l-5 7H2zM12 14h8v11l-8 5z" /></svg
+        >Teskra
+      </header>
+      <h1>选择执行主机</h1>
+      <p>项目、工具和任务都留在执行主机上。切换主机后需要重新配对。</p>
+      <button class="primary" id="local">打开本机工作台</button>
+      <p class="hint">优先连接正在运行的本机服务。未启动时将使用本机的 CLI 配置和数据目录。</p>
+      <div class="rule"></div>
+      <form>
+        <label for="address">连接已有服务</label>
+        <div class="address">
+          <input
+            id="address"
+            type="url"
+            placeholder="https://host.example:7331"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+          <button>连接</button>
+        </div>
+        <p class="hint">仅连接可信 HTTPS 主机或本机 127.0.0.1。请从执行主机获取配对码。</p>
+      </form>
+      <div id="status" role="status"></div>
+    </main>
+    <script src="./launcher.js"></script>
+  </body>
+</html>

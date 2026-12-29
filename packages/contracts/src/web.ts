@@ -1,3 +1,4 @@
+import type { WEB_PROTOCOL_VERSION } from './web-protocol'
 import { z } from 'zod'
 import { ipcIdSchema as id, ipcTextSchema as text, IPC_PATH_MAX } from './limits'
 import type { NativePage, NativeSession } from './native-session'
@@ -105,7 +106,7 @@ export interface WebAgentCheck {
   headless: boolean
 }
 export interface WebSnapshot {
-  version: 1
+  version: typeof WEB_PROTOCOL_VERSION
   role: WebRole
   credentialAvailable: boolean
   defaultAgent: string | null
