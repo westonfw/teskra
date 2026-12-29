@@ -11,6 +11,7 @@ function describe(check: WebAgentCheck) {
     case 'not-found':
       return '没找到命令，请检查主机安装和 PATH'
     case 'check-failed':
+      if (check.overridden) return '指定路径检测失败，请检查启动参数或桌面端的可执行文件设置'
       return '检测失败，请在主机检查可执行文件和版本命令'
     case 'unsupported':
       return (
@@ -66,7 +67,8 @@ export function AgentChecks({
           {host.agentChecks.map((check) => (
             <div key={check.agentType}>
               <strong>
-                {check.name} {check.version}
+                {check.name} CLI {check.version}
+                {check.overridden && ' · 指定路径'}
               </strong>
               <span>
                 {describe(check)}
@@ -75,8 +77,8 @@ export function AgentChecks({
             </div>
           ))}
           <p>
-            在启动 Web 服务的主机上安装并登录 CLI。修改 PATH
-            后请重启服务。检测只检查工具和版本，登录状态会在发送时验证。
+            这里只检测执行主机上的命令行工具，桌面聊天应用暂未接入。登录状态会在发送时验证。 修改
+            PATH 后请重启服务，也可通过启动参数 <code>--agent-path</code> 指定 CLI 路径。
           </p>
         </div>
       )}

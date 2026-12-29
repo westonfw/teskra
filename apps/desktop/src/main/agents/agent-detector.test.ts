@@ -1,10 +1,17 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_CONFIG, type TeskraConfigLayer } from '@teskra/contracts'
 
 import type { ConfigService } from '../config/config-service'
 import type { CommandRequest, CommandRunner } from '../process/command-runner'
-import { createWorkspaceRuntime } from '../workspace/runtime'
+import {
+  createWorkspaceRuntime,
+  hostWorkspaceRef,
+  localAgentExecutable,
+} from '../workspace/runtime'
 import { createBuiltInAgentRegistry } from './agent-registry'
 import { createAgentDetector } from './agent-detector'
 
@@ -56,6 +63,100 @@ function runner(
 }
 
 describe('AgentDetector (TASK-023)', () => {
+  it('uses a host-only launch override before settings and never persists or silently replaces it', async () => {
+    const runtime = hostWorkspaceRef()
+    const settings = config()
+    const path = join(tmpdir(), 'external cli', 'codex')
+    const commands = runner(() => ({ stdout: '', exitCode: 1 }))
+    const detector = createAgentDetector({
+      registry: registry(),
+      commands,
+      config: settings,
+      resolveRuntime: createWorkspaceRuntime,
+      hostAgentPaths: new Map([['codex', path]]),
+    })
+    const request = { agentId: 'codex', runtime }
+    detector.setExecutableOverride({ ...request, path: join(tmpdir(), 'saved-cli') })
+    expect(await detector.detect(request)).toMatchObject({
+      data: { installed: false, executable: path, overridden: true },
+    })
+    expect(commands.run).toHaveBeenCalledTimes(1)
+    expect(commands.run).toHaveBeenCalledWith(
+      expect.objectContaining({ command: path, args: ['--version'] }),
+    )
+    const restart = createAgentDetector({
+      registry: registry(),
+      commands,
+      config: settings,
+      resolveRuntime: createWorkspaceRuntime,
+    })
+    expect(restart.getExecutableOverride(request)).toEqual({
+      ok: true,
+      data: join(tmpdir(), 'saved-cli'),
+    })
+    const wsl = createAgentDetector({
+      registry: registry(),
+      commands,
+      config: config(),
+      resolveRuntime: (ref) => createWorkspaceRuntime(ref, { hostPlatform: 'win32' }),
+      hostAgentPaths: new Map([['codex', path]]),
+    })
+    expect(
+      wsl.getExecutableOverride({ agentId: 'codex', runtime: { kind: 'wsl', distro: 'Ubuntu' } }),
+    ).toEqual({ ok: true, data: null })
+  })
+
+  it('finds a user-local CLI after a PATH miss while respecting PATH and explicit overrides', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'teskra-home-bin-'))
+    try {
+      const runtime = hostWorkspaceRef()
+      const filename = runtime.kind === 'windows' ? 'codex.exe' : 'codex'
+      const cli = join(home, '.local', 'bin', filename)
+      await mkdir(join(home, '.local', 'bin'), { recursive: true })
+      let pathResult = ''
+      const commands = runner(({ command }) => {
+        if (command === 'which' || command === 'where.exe')
+          return { stdout: pathResult, exitCode: pathResult ? 0 : 1 }
+        return { stdout: 'codex-cli 0.180.0', exitCode: 0 }
+      })
+      const detector = createAgentDetector({
+        registry: registry(),
+        commands,
+        config: config(),
+        resolveRuntime: createWorkspaceRuntime,
+        hostUserHome: home,
+      })
+      const request = { agentId: 'codex', runtime, refresh: true }
+      expect(await detector.detect(request)).toMatchObject({ data: { installed: false } })
+      await writeFile(cli, 'fixture')
+      expect(await detector.detect(request)).toMatchObject({
+        data: { installed: true, executable: cli },
+      })
+      expect(commands.run).toHaveBeenLastCalledWith(
+        expect.objectContaining({ command: cli, args: ['--version'] }),
+      )
+      pathResult = join(home, 'on-path', filename)
+      expect(await detector.detect(request)).toMatchObject({ data: { executable: pathResult } })
+      const path = join(home, 'override', filename)
+      detector.setExecutableOverride({ agentId: 'codex', runtime, path })
+      expect(await detector.detect(request)).toMatchObject({
+        data: { executable: path, overridden: true },
+      })
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('never searches a host home across WSL or for a relative command path', () => {
+    const ref = { kind: 'wsl', distro: 'Ubuntu' } as const
+    const wsl = createWorkspaceRuntime(ref, { hostPlatform: 'win32' })
+    const native = createWorkspaceRuntime(ref, { hostPlatform: 'linux' })
+    if (!wsl.ok || !native.ok) throw new Error('expected both runtimes')
+    expect(localAgentExecutable(wsl.data, '/home/user', 'codex')).toBeUndefined()
+    expect(localAgentExecutable(native.data, '/home/user', '../codex')).toBeUndefined()
+    expect(localAgentExecutable(native.data, 'relative', 'codex')).toBeUndefined()
+  })
+
   it('locates a Windows Agent with where.exe and returns its path and version', async () => {
     const commands = runner((request) =>
       request.command === 'where.exe'

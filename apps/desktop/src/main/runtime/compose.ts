@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 
 import type {
@@ -147,6 +148,8 @@ export interface RuntimeServices {
 }
 
 export interface ComposeRuntimeOptions {
+  /** Local launcher overrides. Never persisted to a profile or read from a workspace. */
+  readonly hostAgentPaths?: ReadonlyMap<string, string>
   readonly onServices?: (services: RuntimeServices) => void
   readonly paths?: TeskraPaths
   readonly database?: TeskraDatabase
@@ -423,6 +426,8 @@ export async function composeTeskraRuntime(
     },
   })
   const agentDetector = createAgentDetector({
+    hostUserHome: homedir(),
+    ...(options.hostAgentPaths && { hostAgentPaths: options.hostAgentPaths }),
     registry: registeredAgents.data,
     commands,
     config,

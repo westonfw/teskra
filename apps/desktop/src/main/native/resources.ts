@@ -42,10 +42,12 @@ export async function discoverAgents(
       agentType: def.id,
       name: def.name,
       status: 'check-failed',
+      native: !!def.capabilities.nativeProtocol,
       headless: false,
     }
     checks.push(check)
     if (!result.ok) continue
+    if (result.data.overridden) check.overridden = true
     if (!result.data.installed) {
       if (!result.data.executable) check.status = 'not-found'
       continue

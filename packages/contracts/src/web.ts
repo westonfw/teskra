@@ -64,6 +64,8 @@ export interface WebAgentCheck {
   status: 'ready' | 'not-found' | 'check-failed' | 'unsupported' | 'no-adapter'
   version?: string
   minimum?: string
+  overridden?: boolean
+  native: boolean
   headless: boolean
 }
 export interface WebSnapshot {

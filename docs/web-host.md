@@ -22,6 +22,20 @@ npm run web -- --workspace "/path/to/repo" --trust
 
 在「新建隔离会话」展开「AI 工具检测」。控制设备可点击「重新检测」跳过缓存。主机根据 AgentRegistry 的声明逐项检测，不执行由浏览器指定的命令。
 
+列表中的 Codex CLI 和 Claude Code CLI 分别来自执行主机的 `codex` 和 `claude` 命令。Claude Desktop 和 ChatGPT Desktop 暂未接入。查找顺序为本次启动的 `--agent-path`、桌面配置的可执行文件覆盖路径、服务进程的 PATH、主机用户的 `~/.local/bin`。最后一项只在本机运行时生效。显式覆盖路径失效时请先修正配置，避免误用另一个工具。
+
+例如只显示 Claude 时，先在启动服务的同一终端运行 `codex --version`。在 Windows 上运行 `where.exe codex`，在 macOS 或 Linux 上运行 `command -v codex`。如果有多份安装或宿主看不到该命令，可指定可信的 CLI 可执行文件。Windows 下使用 `.exe` 或标准 npm 的 `.cmd`，跳过 `.ps1` 和无扩展名的 shell 脚本。以下路径需替换成主机上的实际值。
+
+```powershell
+npm run web -- --workspace "D:\repo" --trust --agent-path "codex=C:\Users\me\AppData\Roaming\npm\codex.cmd"
+```
+
+```bash
+npm run web -- --workspace "/path/to/repo" --trust --agent-path "codex=/absolute/path/to/codex"
+```
+
+可重复传入该参数为多个已注册工具指定路径。路径只对本次服务生效，浏览器无法指定或读取路径。指定路径仍需通过版本检测和协议握手。
+
 | 现象 | 处理方式 |
 | --- | --- |
 | 没找到命令或版本检测失败 | 在启动服务的终端运行对应的 `codex --version`、`claude --version` 或 `kimi --version`。检查主机 PATH 和桌面设置中的可执行文件覆盖路径。修改 PATH 后请重启服务。 |
@@ -67,7 +81,8 @@ npm run web -- --workspace /srv/repo --origin https://work.example.org:7443 --bi
 
 同一 Linux 环境的回归结果如下。
 
-- 236 个 Vitest 文件通过，共 2,808 项通过，3 项跳过。另行开启的两个真实额度探针均通过。
+- 236 个 Vitest 文件通过，共 2,813 项通过，3 项跳过。另行开启的两个真实额度探针均通过。
+- Linux 精简 PATH 和独立用户目录下，实测只显示 Claude Code CLI，补充 Codex 命令后，Chrome 移动视口可重新检测出 Codex，并保留先前的工具选择。启动时通过 `--agent-path` 为两个工具分别指定绝对路径也已验证。
 - 工具检测更新后，用 Chrome 分别选择本机 Codex 和 Claude Code，两者均通过配对、重新检测和真实回复验证。使用测试工具模拟空列表，重新检测后保留草稿并可发送。本机未安装 Kimi，未做其真实执行验证。
 - Chrome 桌面与移动宽度浏览器测试、HTTPS 配对和撤销、构建、类型检查、格式、Lint、任务文档一致性与 Electron 安全基线均通过。
 - Electron 全套第一次运行通过 26 项。账号切换场景引用了已过期的固定重置时间，改用相对窗口后单独复跑和 Playwright `--last-failed` 均通过。桌面回归在 X11 软件渲染下执行。

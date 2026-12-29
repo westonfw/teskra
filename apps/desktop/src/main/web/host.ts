@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { once } from 'node:events'
 import {
   webRequests,
@@ -29,6 +29,7 @@ interface HostOptions {
   workspaces: string[]
   trust: boolean
   home?: string
+  agentPaths?: Readonly<Record<string, string>>
   // Only in-process test runners may inject providers. Never accepted by the CLI/HTTP.
   testProvider?: { agent: AgentTarget; open: typeof openNativeProvider }
 }
@@ -41,11 +42,15 @@ export async function startWebHost(options: HostOptions) {
     '请指定 --workspace 仓库路径。',
   )
   const bind = options.bind ?? '127.0.0.1'
+  const hostAgentPaths = new Map(Object.entries(options.agentPaths ?? {}))
+  for (const path of hostAgentPaths.values())
+    requireWeb(isAbsolute(path) && !/[\r\n\0]/u.test(path), '请使用 CLI 的绝对路径。')
   requireWeb(url.protocol === 'https:' || bind === '127.0.0.1', '远程访问需要 HTTPS。')
   const paths = createTeskraPaths(options.home ? { TESKRA_HOME: options.home } : process.env)
   let services!: RuntimeServices
   const composed = await composeTeskraRuntime({
     paths,
+    hostAgentPaths,
     initializeLogs: !options.testProvider,
     includeDevelopmentAgents: !!options.testProvider,
     onServices: (s) => {
@@ -77,6 +82,17 @@ export async function startWebHost(options: HostOptions) {
     await runtime.dispose()
   }
   try {
+    for (const id of hostAgentPaths.keys()) {
+      requireWeb(
+        services.registry.has(id),
+        '未知的 --agent-path 工具标识。可用标识为 ' +
+          services.registry
+            .list()
+            .map((a) => a.id)
+            .join('、') +
+          '。',
+      )
+    }
     const roots: Workspace[] = []
     const ref = hostWorkspaceRef()
     const local = unwrap(services.runtimeFor(ref))
@@ -120,7 +136,15 @@ export async function startWebHost(options: HostOptions) {
       const { agent } = options.testProvider
       return {
         targets: [agent],
-        checks: [{ agentType: agent.agentType, name: agent.name, status: 'ready', headless: true }],
+        checks: [
+          {
+            agentType: agent.agentType,
+            name: agent.name,
+            status: 'ready',
+            native: true,
+            headless: true,
+          },
+        ],
       }
     }
     let catalog = await scan()

@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { URL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { loadWebHost, parseWebArgs, startupMessage } from './web.mjs'
@@ -19,6 +20,48 @@ describe('Web launcher startup diagnostics', () => {
     expect(() => parseWebArgs([...local, '--origin', 'http://127.0.0.1:0'])).toThrow('固定端口')
     expect(() => parseWebArgs([...remote, '--cert', 'cert.pem'])).toThrow('--key')
     expect(parseWebArgs([...remote, '--cert', 'cert.pem', '--key', 'key.pem']).bind).toBe('0.0.0.0')
+  })
+
+  it('forwards explicit per-tool paths without resolving, splitting or reading them', () => {
+    expect(parseWebArgs(local).agentPaths).toBeUndefined()
+    const codex = resolve('Tools With Spaces', 'tool=codex', 'codex.exe')
+    const other = resolve('bin', 'other')
+    const result = parseWebArgs([
+      ...local,
+      '--agent-path',
+      `codex=${codex}`,
+      `--agent-path=another-tool=${other}`,
+    ])
+    expect(result.agentPaths).toEqual({ codex, 'another-tool': other })
+    expect(Object.getPrototypeOf(result.agentPaths)).toBeNull()
+    expect(result).not.toHaveProperty('agent-path')
+  })
+
+  it('rejects invalid or duplicate overrides without exposing their values', () => {
+    const path = resolve('private', 'tool')
+    const single = [...local, '--agent-path']
+    expect(() => parseWebArgs(single)).toThrow('--agent-path')
+    for (const value of [
+      '',
+      'codex',
+      'codex=',
+      'codex=private/tool',
+      'codex=C:private',
+      `=${path}`,
+      `bad id=${path}`,
+      `__proto__=${path}`,
+      `prototype=${path}`,
+      `constructor=${path}`,
+      `codex=${path}\n`,
+      `codex=${path}\0`,
+    ]) {
+      const parse = () => parseWebArgs([...single, value])
+      expect(parse).toThrow('--agent-path')
+      expect(parse).not.toThrow(/private/)
+    }
+    expect(() =>
+      parseWebArgs([...single, `codex=${path}`, '--agent-path', `codex=${path}`]),
+    ).toThrow('一次')
   })
 
   it('offers the build command if Web assets are missing', async () => {

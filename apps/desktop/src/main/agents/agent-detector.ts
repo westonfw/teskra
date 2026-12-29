@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises'
 import type {
   AgentDefinition,
   AgentDetectionRequest,
@@ -13,7 +14,11 @@ import type { ConfigService } from '../config/config-service'
 import { toPublicError } from '../errors'
 import type { CommandRunner } from '../process/command-runner'
 import { isWindowsCmdShim } from '../process/windows-shim'
-import { resolveExecutableLookup, type WorkspaceRuntime } from '../workspace/runtime'
+import {
+  localAgentExecutable,
+  resolveExecutableLookup,
+  type WorkspaceRuntime,
+} from '../workspace/runtime'
 import type { AgentRegistry } from './agent-registry'
 
 export interface AgentDetector {
@@ -31,6 +36,8 @@ export interface AgentDetectorDeps {
   readonly resolveRuntime: (ref: WorkspaceRuntimeRef) => IpcResult<WorkspaceRuntime>
   readonly now?: () => number
   readonly cacheTtlMs?: number
+  readonly hostUserHome?: string
+  readonly hostAgentPaths?: ReadonlyMap<string, string>
 }
 
 interface CacheEntry {
@@ -109,6 +116,12 @@ export function createAgentDetector(deps: AgentDetectorDeps): AgentDetector {
   ): IpcResult<string | null> => {
     const found = definition(request.agentId)
     if (!found.ok) return found
+    const pinned = deps.hostAgentPaths?.get(request.agentId)
+    if (pinned) {
+      const runtime = deps.resolveRuntime(request.runtime)
+      if (!runtime.ok) return runtime
+      if (runtime.data.hostNative) return { ok: true, data: pinned }
+    }
     const resolved = deps.config.resolve()
     if (!resolved.ok) return resolved
     return {
@@ -155,27 +168,30 @@ export function createAgentDetector(deps: AgentDetectorDeps): AgentDetector {
           cwd: lookup.cwd,
           timeoutMs: DETECTION_TIMEOUT_MS,
         })
-        if (!located.ok || located.data.exitCode !== 0) {
-          const result: AgentDetectionResult = {
-            ...base,
-            installed: false,
-            error: located.ok
-              ? `${found.data.name} was not found in this runtime.`
-              : located.error.message,
-          }
-          cache.set(key, { result, expiresAt: currentTime + cacheTtlMs })
-          return { ok: true, data: result }
-        }
         const windows = runtime.data.ref.kind === 'windows'
-        executable = selectLookupExecutable(located.data.stdout, windows)
+        const output = located.ok && located.data.exitCode === 0 ? located.data.stdout : ''
+        executable = selectLookupExecutable(output, windows)
+        if (!executable && deps.hostUserHome) {
+          const candidate = localAgentExecutable(
+            runtime.data,
+            deps.hostUserHome,
+            found.data.executable.command,
+          )
+          // Use the absolute path for the version probe and the later launch.
+          // Never change PATH or search the current project for another binary.
+          if (candidate && (await stat(candidate).catch(() => null))?.isFile())
+            executable = candidate
+        }
         if (executable === undefined) {
-          const onlyShims = windows && firstLine(located.data.stdout) !== undefined
+          const onlyShims = windows && firstLine(output) !== undefined
           const result: AgentDetectionResult = {
             ...base,
             installed: false,
-            error: onlyShims
-              ? `${found.data.name} lookup only found shims Windows cannot execute (no .exe/.cmd/.bat); set an executable override.`
-              : `${found.data.name} lookup returned no executable path.`,
+            error: !located.ok
+              ? located.error.message
+              : onlyShims
+                ? `${found.data.name} lookup only found shims Windows cannot execute (no .exe/.cmd/.bat); set an executable override.`
+                : `${found.data.name} was not found in this runtime.`,
           }
           cache.set(key, { result, expiresAt: currentTime + cacheTtlMs })
           return { ok: true, data: result }

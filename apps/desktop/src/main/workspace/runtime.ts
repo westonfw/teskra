@@ -117,6 +117,21 @@ export function resolveExecutableLookup(
     : runtime.resolveCommand('which', [command])
 }
 
+/** Login shells often add ~/.local/bin, whereas a GUI or service may omit it.
+ * Never probe the host user's home on behalf of a different runtime. */
+export function localAgentExecutable(
+  runtime: WorkspaceRuntime,
+  home: string,
+  command: string,
+): string | undefined {
+  if (!runtime.hostNative || !/^[\w-][\w.-]*$/u.test(command)) return
+  const windows = runtime.ref.kind === 'windows'
+  const path = windows ? win32 : posix
+  if (!path.isAbsolute(home)) return
+  const filename = windows && !path.extname(command) ? command + '.exe' : command
+  return path.join(home, '.local', 'bin', filename)
+}
+
 /**
  * True only for a WSL workspace executing through wsl.exe on a Windows host —
  * the one configuration where host paths and host env vars do not reach the

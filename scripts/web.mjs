@@ -1,18 +1,47 @@
 import { access, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { isAbsolute, parse as parsePath, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, URL } from 'node:url'
 
 const usage =
-  'npm run web -- --workspace <git-root> [--trust] [--origin https://host:port --bind address --cert cert.pem --key key.pem]'
+  'npm run web -- --workspace <git-root> [--trust] [--agent-path <id>=<absolute-path> ...] [--origin https://host:port --bind address --cert cert.pem --key key.pem]'
 class SetupError extends Error {}
+
+function parseAgentPaths(entries) {
+  if (!entries) return undefined
+  const paths = Object.create(null)
+  for (const entry of entries) {
+    const split = entry.indexOf('=')
+    const id = entry.slice(0, split)
+    const path = entry.slice(split + 1)
+    if (
+      split < 1 ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ||
+      Object.hasOwn(Object.prototype, id) ||
+      id === 'prototype' ||
+      /[\p{Cc}\u2028\u2029]/u.test(entry) ||
+      !isAbsolute(path) ||
+      // A single leading slash on Windows depends on the current drive.
+      (sep === '\\' && parsePath(path).root.length === 1)
+    ) {
+      throw new SetupError(
+        '请用 --agent-path 工具ID=可执行文件绝对路径 指定 CLI，含空格时用引号包住整个参数值。',
+      )
+    }
+    if (Object.hasOwn(paths, id)) throw new SetupError('每个工具只能指定一次 --agent-path。')
+    paths[id] = path
+  }
+  return paths
+}
 
 export function parseWebArgs(args, version = process.versions.node) {
   const { values } = parseArgs({
     args,
     options: {
       workspace: { type: 'string', multiple: true, default: [] },
+      'agent-path': { type: 'string', multiple: true },
       origin: { type: 'string', default: 'http://127.0.0.1:7331' },
       bind: { type: 'string' },
       cert: { type: 'string' },
@@ -47,6 +76,8 @@ export function parseWebArgs(args, version = process.versions.node) {
       'HTTP 仅支持 127.0.0.1。远程访问请指定 HTTPS 的 --origin、--cert 和 --key。',
     )
   }
+  values.agentPaths = parseAgentPaths(values['agent-path'])
+  delete values['agent-path']
   return values
 }
 
@@ -98,6 +129,7 @@ async function main() {
       assets,
       tls,
       workspaces: values.workspace,
+      agentPaths: values.agentPaths,
       trust: !!values.trust,
     })
   } catch (error) {

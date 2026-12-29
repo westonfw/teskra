@@ -78,10 +78,10 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
           <BranchesOutlined />
         </div>
         <h2>从独立工作树开始</h2>
-        <p>选择 Agent 并发送首条指令。文件改动会保留在这个会话的 Git 工作树中。</p>
+        <p>选择主机上的命令行工具并发送首条指令。文件改动会保留在这个会话的 Git 工作树中。</p>
         <div className="selectors">
           <label>
-            AI 工具
+            AI 工具（CLI）
             <select
               value={agent}
               onChange={(e) => {
@@ -95,11 +95,15 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
                   {agent ? '工具不可用，请重新选择' : '没有可用的工具'}
                 </option>
               )}
-              {host.agents.map((a) => (
-                <option key={a.agentType} value={a.agentType}>
-                  {a.name}
-                </option>
-              ))}
+              {host.agents.map((a) => {
+                const version = host.agentChecks.find((c) => c.agentType === a.agentType)?.version
+                return (
+                  <option key={a.agentType} value={a.agentType}>
+                    {a.name}
+                    {version && ' CLI · ' + version}
+                  </option>
+                )
+              })}
             </select>
           </label>
           <label>
@@ -123,7 +127,11 @@ export function NewSession({ host, enabled, workspaceId }: ChatProps & { workspa
             </select>
           </label>
         </div>
-        <AgentChecks host={host} enabled={enabled && !pending} expanded={unavailable} />
+        <AgentChecks
+          host={host}
+          enabled={enabled && !pending}
+          expanded={unavailable || host.agentChecks.some((c) => c.native && c.status !== 'ready')}
+        />
         <div className="compose">
           <textarea
             aria-label="消息"
