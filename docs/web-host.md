@@ -1,6 +1,6 @@
 # 个人 Web 宿主
 
-> Web 是当前唯一的前端开发主线。浏览器可连接本机或远程主机，旧 Electron 界面冻结。共用前端的后续客户端见 [统一计划](web-first.md)。
+> Web 是当前唯一的前端开发主线。浏览器可连接本机或远程主机，旧 Electron 界面冻结。新客户端与浏览器加载同一份页面。连接选择和托盘菜单见[统一计划](web-first.md)。
 
 ## 从本机开始
 
@@ -73,6 +73,20 @@ npm run web -- --workspace "/path/to/repo" --trust --agent-path "codex=/absolute
 - Codex CLI 自行读取当前配置目录的 `config.toml`。默认选项不覆盖其中的模型和提供方。
 - Claude Code 读取所选配置目录的 `settings.json`。支持顶层 `model` 和 `env` 里的 `ANTHROPIC_MODEL`、`ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`、`ANTHROPIC_SMALL_FAST_MODEL`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`。凭据只交给对应进程。不会加载仓库中的 Claude 配置、用户钩子或权限规则。
 - 只在交互式终端临时导出的密钥、别名和自定义凭据脚本不会自动转交给原生会话。遇到认证错误时先核对宿主使用的配置目录和接口凭据。不要把密钥贴到网页中。
+
+### 托管账号与换号接续
+
+只使用现有 CLI 和自定义模型时可跳过账号管理。需要隔离多个环境时，控制设备可在「AI 工具设置 → 管理账号档案」新增档案，按提示在执行主机上配置独立的 CLI Home。不要在网页粘贴令牌或登录验证码。网页不接受任意 Home 路径。默认账号的变动只影响此后启动的工作。停用会影响已有绑定，重新启用后才可继续使用该档案。
+
+当账号额度耗尽时，可在原会话选择「换号接续」。选另一个账号，输入希望新会话了解的进度和下一步，再确认发送。旧会话和原账号绑定保留。新会话只收到本次输入的说明，历史消息、排队内容和草稿不会自动转发。Git 项目会创建新工作树，旧工作树尚未合入主分支的改动不会随账号迁移。普通目录仍会直接写入原目录。
+
+## 待办与交付
+
+- 侧栏「待办与诊断 → 会话待办」按待审批、待核对或恢复、执行中或排队分组。点击记录返回对应项目和会话。只读设备可查看，审批和恢复需要控制权限。
+- 「主机诊断」展示版本、Git、数据库和数据目录状态。选择项目后可查看异常计数及最近 32 条命令审计摘要。摘要仅有时间和风险分类，覆盖主机实际记录到的命令。工作树异常时先保留修改，在执行主机核对 Git 状态，再决定是否继续或归档。
+- 隔离 Git 会话完成后，先将希望合入的修改提交到会话分支，释放写入终端并等待队列清空。在变更页点击「预览合并」，核对目标分支和提交，再点「确认合并」。预览有效期五分钟。差异展示会过滤敏感内容，合入范围是完整提交。此操作不会代为测试或推送。
+- 主工作区应检出原目标分支，两边均应干净，且没有未完成的 Git 操作。会话、任务和团队合并会核对预览中的版本和权限。目标分支前进、冲突、预览过期或设备被撤销时，先在主机核对状态，解决后重新预览。合并不会自动切换主分支或暂存用户改动。
+- 通过工作台成功交付的会话变为只读。在主机手动合并、网络中断或主机在写入时退出时，先核对 Git 历史和实际状态。分支指向相同提交也可能是一个刚创建的空会话，工作台不会据此自动标记已交付。可在核对后手动归档。
 
 ## 使用方式
 
@@ -218,6 +232,6 @@ node scripts/check-web-provider.mjs codex --browser
 node scripts/check-web-provider.mjs claude --browser
 node scripts/check-web-provider.mjs codex --controls
 node scripts/check-web-provider.mjs claude --controls
-TESKRA_LIVE_PROVIDER_TEST=1 npm run test:unit -- apps/desktop/src/main/native/providers/providers.test.ts
-TESKRA_LIVE_QUOTA_TEST=1 npm run test:unit -- apps/desktop/src/main/native/providers/providers.test.ts
+TESKRA_LIVE_PROVIDER_TEST=1 npm run test:unit -- apps/server/src/main/native/providers/providers.test.ts
+TESKRA_LIVE_QUOTA_TEST=1 npm run test:unit -- apps/server/src/main/native/providers/providers.test.ts
 ```

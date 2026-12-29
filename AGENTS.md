@@ -9,9 +9,9 @@
 
 Teskra 以 Web 为开发主线，面向 Windows 11、WSL2 和 Linux 执行主机。在一个工作台中统一调度 Codex CLI、Claude Code 等工具，支持会话、任务、团队、终端、工作树、评审与恢复。
 
-**当前执行约定（ADR-0019）**：冻结原 Electron 界面，不新增桌面功能，不运行 Electron 构建、测试、打包或发布。先完成 Web 核心流程，再分离 Web、Server、Runtime，之后客户端与浏览器共用前端和服务协议。客户端未来可连接本机或远程主机。保留旧源码，未到统一阶段不得删除桌面端。历史桌面任务中的测试与发布步骤在冻结期暂停。
+**当前执行约定（ADR-0019 / ADR-0020）**　Web 是唯一业务前端，浏览器和可选客户端共用服务。旧 Electron 界面冻结，不构建、测试或发布旧客户端。兼容性与数据回退验收完成前保留旧源码。运行验证遵从用户当前指示。
 
-Web 前端在 `apps/desktop/src/renderer/src/web/`，服务端在 `apps/desktop/src/main/web/`。原生会话、终端渲染器、Git、数据库等共享模块仍可按 Web 需求维护。网页只能使用同源 Web API，不得依赖 `window.teskra` 或 Electron。维护前请读 [Web 与客户端统一计划](docs/web-first.md) 和 [Web 宿主说明](docs/web-host.md)。
+前端位于 `apps/web/`，服务端位于 `apps/server/`，共享引擎位于 `packages/runtime/`。网页只能使用同源 Web API，禁止依赖 `window.teskra` 或 Electron。新客户端 `apps/client/` 只负责主机选择、本机服务生命周期与系统集成。维护前请读 [Web 与客户端统一计划](docs/web-first.md) 和 [Web 宿主说明](docs/web-host.md)。
 
 **不要把本仓库当成空骨架**：新增功能前先读对应模块的现有实现与测试，不要重建已有能力。
 
@@ -47,7 +47,13 @@ docs/
    ├─ 0011-workflow-references-profile-aliases.md
    ├─ 0012-agent-progress-file-contract.md
    ├─ 0013-structured-output-stream-is-observation-only.md
-   └─ 0014-pending-decisions-are-one-persisted-inbox.md
+   ├─ 0014-pending-decisions-are-one-persisted-inbox.md
+   ├─ 0015-native-session-boundary.md
+   ├─ 0016-web-host.md
+   ├─ 0017-web-jobs.md
+   ├─ 0018-web-projects.md
+   ├─ 0019-web-first-shared-client.md
+   └─ 0020-shared-server-and-client.md
 ```
 
 ## 文档权威性（实现任何功能前必读）
@@ -127,12 +133,15 @@ npm run typecheck     # Web、Server、Runtime 与共享包
 npm run lint          # ESLint
 npm run format        # Prettier 写入
 npm run format:check  # Prettier 检查
-npm run test:unit     # Web 与共享模块 Vitest
+npm run typecheck:client # 新客户端类型检查，不启动 Electron
+npm run build:client  # 仅生成主机选择器和客户端外壳
+npm run release:web   # 生成独立 Web 候选包与校验文件
+npm run test:unit     # Web 与共享模块、主机地址校验 Vitest
 npm run test:e2e      # Web 浏览器流程
 npm run test:security # Web HTTPS、配对和权限校验
 ```
 
-CI 保留 windows-latest 主门禁和 ubuntu-latest 快速反馈，使用 Node 运行原生模块及 Web 检查。冻结期不运行桌面测试。未来恢复客户端验证仍须遵守 TASK-076 软件渲染约束。Windows 批量启动与强制关闭开启 GPU 的 Electron 曾触发显卡驱动看门狗和蓝屏，禁止默认硬件渲染运行整套 Electron E2E。旧客户端维护说明见 [release.md](docs/release.md)。
+CI 保留 windows-latest 主门禁和 ubuntu-latest 快速反馈，使用 Node 运行原生模块及 Web 检查。冻结期不运行桌面测试。未来恢复客户端验证仍须遵守 TASK-076 软件渲染约束。Windows 批量启动与强制关闭开启 GPU 的 Electron 曾触发显卡驱动看门狗和蓝屏，禁止默认硬件渲染运行整套 Electron E2E。统一交付与回退说明见 [release.md](docs/release.md)。
 
 ## 代码组织（Monorepo 结构，TASK-001 已建立骨架）
 
@@ -140,33 +149,32 @@ CI 保留 windows-latest 主门禁和 ubuntu-latest 快速反馈，使用 Node �
 
 ```text
 teskra/
-├─ apps/desktop/           # 暂存 Web、共享 Runtime 和冻结的 Electron 入口
-│  └─ src/
-│     ├─ main/             # web/、共享 Runtime 与旧主进程：agents/ process/ terminal/ workspace/
-│     │                    #   git/ tasks/ workflows/ permissions/ memory/ db/ ipc/ events/ security/
-│     ├─ preload/          # contextBridge，暴露全局对象 window.teskra
-│     └─ renderer/         # React UI：pages/ components/ stores/ hooks/ services/ types/
+├─ apps/web/               # React 工作台与终端渲染器
+├─ apps/server/            # Web API、原生会话、Node 执行主机
+├─ apps/client/            # 可选 Electron 外壳，不实现业务 IPC
+├─ apps/desktop/           # 冻结的旧主进程、IPC、Preload 与旧界面
+├─ packages/runtime/       # Git、进程、任务、工作流、数据库与提示模板
 ├─ packages/contracts/     # 跨进程共享类型 + Zod Schema（唯一 allowed shared types 位置）
 ├─ packages/shared/        # 跨进程共享纯函数
 └─ docs/
 ```
 
-主进程核心模块划分：AgentManager（Registry/Run 生命周期）、ProcessManager（唯一 PTY
+共享引擎核心模块划分：AgentManager（Registry/Run 生命周期）、ProcessManager（唯一 PTY
 Authority）、TerminalManager（Terminal Session ≠ Agent Run）、WorkspaceManager /
 WorkspaceRuntime（Windows/WSL 运行时抽象）、GitManager / WorktreeManager、TaskManager /
 Orchestrator / WorkflowEngine、PermissionManager、MemoryManager、EventBus、Database。
 
 ## 核心架构边界（每个 Task 都适用）
 
-- Web 分层为 `React → Web API → Node Server → Teskra Runtime`，旧桌面保留 `Renderer → Preload → Electron Main → Teskra Runtime`；跨进程共享类型一律放
-  `packages/contracts/`，**禁止**在 `apps/desktop/src/` 下再建 `shared/`。
+- Web 分层为 `React → Web API → Node Server → Teskra Runtime`，新客户端直接加载同一服务提供的工作台，工作台窗口不得注入 Preload；跨进程共享类型一律放
+  `packages/contracts/`，**禁止**在应用内再建一份共享类型。
 - **Renderer 禁止直接访问** `fs` / `child_process` / `node-pty` / `sqlite` / `git` / `shell`。
 - **所有交互式进程必须经 ProcessManager**，所有一次性命令（`git status`、`codex --version`
   等）必须经 CommandRunner；任何模块禁止自己调 `spawn()` / `exec()` / `pty.spawn()`。
 - 平台相关代码必须走 `WorkspaceRuntime` 抽象，禁止散落的 `process.platform` 判断。
 - 所有路径必须从 TASK-078 的 paths 模块获取，禁止手工拼接 `~/.teskra`。
 - Agent 名称一律走 AgentRegistry，不得硬编码；`agentType` 用 `z.string()`，不得写死 enum。
-- Runtime 层不得 import `electron`（`BrowserWindow` 只允许出现在 RendererEventBridge）。
+- Runtime 和 Server 不得 import `electron`。窗口与本机菜单由 `apps/client/src/main.ts` 管理。
 - Manager 层不直接写 SQL，一律走 Repository。
 - Electron 安全基线：`contextIsolation: true` / `nodeIntegration: false` / `sandbox: true`。
 

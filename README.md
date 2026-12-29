@@ -4,7 +4,7 @@
 
 Teskra 是一个自托管的多 Agent 编程工作台。通过浏览器连接执行主机，使用 Codex CLI、Claude Code 等工具进行对话、开发任务和团队协作。
 
-**当前以 Web 为唯一前端开发主线。** 旧 Electron 界面已冻结，源码保留。Web 核心流程完善后，客户端将复用同一套页面并支持连接本机或远程服务。详见 [Web 与客户端统一计划](docs/web-first.md)。
+**当前以 Web 为唯一前端开发主线。** 旧 Electron 界面已冻结，源码保留。新客户端与浏览器加载同一套页面，可连接本机或远程服务。新入口已完成静态构建，尚待实机验证。详见 [Web 与客户端统一计划](docs/web-first.md)。
 
 ## 启动 Web 工作台
 
@@ -27,6 +27,16 @@ Git 项目可以用独立工作树并行开发。普通文件夹可以直接开�
 
 **升级提醒**　首次启动会迁移至数据库版本 025。升级前请备份数据，旧版客户端可能无法打开升级后的数据库。试用时可将 `TESKRA_HOME` 指向独立目录。
 
+## 使用新客户端
+
+从源码试用时，先按上文安装依赖，再运行 `npm run setup:client` 下载客户端运行环境。执行 `npm run client` 构建并打开主机选择器。
+
+- **打开本机工作台** 优先连接本机 7331 端口上的 Teskra。已运行的主机从原终端获取配对码。由客户端启动服务时，使用「主机」菜单获取配对码、授权项目目录和撤销设备。
+- **连接已有服务** 输入可信 HTTPS 主机地址，使用该主机签发的配对码。项目、CLI 和文件都在执行主机上。不同设备连接同一台主机即可共同查看进度。
+- 关闭窗口会隐藏到托盘。退出客户端时，如有托管服务会提示是否停止。需要持续运行的任务建议使用独立服务。
+
+用「待办与诊断」查看跨项目审批和执行状态。「AI 工具设置」可管理账号档案。隔离会话完成后，从变更页面预览合并，核对提交后再确认。详见 [具体操作](docs/web-host.md#待办与交付)。
+
 ## V3 调研与原型
 
 [Orca 架构对照](docs/orca-architecture-review.md) · [V3 实施方案](docs/teskra-v3-implementation.md) · [Milestone 27 任务](docs/teskra-tasks.md#milestone-27--原生会话与-web-工作台)
@@ -48,17 +58,19 @@ Agent，刷新后重置。普通桌面构建不包含该页面。
 
 在仓库根目录使用 Node 22 和 npm。原生模块需要可用的预编译包或本机编译工具链。Windows 可使用 PowerShell 或 cmd，WSL2 内启动时使用 Linux 路径。
 
-| 命令 | 用途 |
-| --- | --- |
-| `npm ci` | 根据锁文件安装依赖，保留 Node 原生模块的安装脚本 |
-| `npm run dev` | 重新构建 Web 前端与宿主并启动，支持 `-- --root "D:\Projects"` 等参数 |
-| `npm run web` | 使用已有构建启动，缺少产物时先构建 |
-| `npm run build` | 构建 Web 页面和 Node 服务，不启动进程 |
-| `npm run typecheck` | 检查 Web、服务端和共享包的类型 |
-| `npm run lint`、`npm run format:check` | 静态分析和格式检查 |
-| `npm run test:unit`、`npm run test:e2e`、`npm run test:security` | Web 与共享模块、浏览器、HTTPS 和设备授权验证 |
+| 命令                                                             | 用途                                                                   |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `npm ci`                                                         | 根据锁文件安装依赖，保留 Node 原生模块的安装脚本                       |
+| `npm run dev`                                                    | 重新构建 Web 前端与宿主并启动，支持 `-- --root "D:\Projects"` 等参数   |
+| `npm run web`                                                    | 使用已有构建启动，缺少产物时先构建                                     |
+| `npm run build`                                                  | 构建 Web 页面和 Node 服务，不启动进程                                  |
+| `npm run typecheck`                                              | 检查 Web、服务端和共享包的类型                                         |
+| `npm run typecheck:client`、`npm run build:client`               | 检查和构建可选外壳，不启动应用                                         |
+| `npm run release:web`、`npm run release`                         | 构建独立 Web 包或当前平台的全套候选包，详见[发行说明](docs/release.md) |
+| `npm run lint`、`npm run format:check`                           | 静态分析和格式检查                                                     |
+| `npm run test:unit`、`npm run test:e2e`、`npm run test:security` | Web 与共享模块、浏览器、HTTPS 和设备授权验证                           |
 
-更新代码后重启开发服务使更改生效。已经从旧桌面环境安装过依赖且遇到原生模块加载错误时，在独立检出中重新执行 `npm ci`。旧客户端维护工具见 [历史发布说明](docs/release.md)。
+更新代码后重启开发服务使更改生效。已经从旧桌面环境安装过依赖且遇到原生模块加载错误时，在独立检出中重新执行 `npm ci`。旧客户端仍保留在 `apps/desktop`，不参与上述构建。
 
 Windows 从源码编译 node-pty 时需要 Visual Studio C++ 桌面开发工具链。遇到 `MSB8040` 可检查 MSVC 对应版本的 x64/x86 Spectre 缓解库。
 
@@ -71,14 +83,14 @@ Web UI（React + Ant Design + Zustand）
       → Teskra Runtime（Agent、Git、终端、工作流、权限、SQLite）
 ```
 
-- Web 和 Runtime 源码暂时位于 `apps/desktop`，公共协议与纯函数位于 `packages/contracts` 和 `packages/shared`。
+- 前端、服务端、可选客户端和执行引擎分别位于 `apps/web`、`apps/server`、`apps/client` 和 `packages/runtime`。公共协议与纯函数位于 `packages/contracts` 和 `packages/shared`。
 - 所有进程调用经 ProcessManager 或 CommandRunner。数据根默认为 `~/.teskra/`，支持 `TESKRA_HOME`。
 - Agent 交付使用 Handoff 文件契约，经 Zod 校验。状态和操作结果保存在执行主机。
 
 ## 文档
 
 - [docs/teskra-implementation-plan-v2.md](docs/teskra-implementation-plan-v2.md) — 总体实现方案
-- [docs/teskra-tasks.md](docs/teskra-tasks.md) — TASK 编号与验收标准（TASK-001~093）
+- [docs/teskra-tasks.md](docs/teskra-tasks.md) — TASK 编号与验收标准（TASK-001~181）
 - [docs/decisions/](docs/decisions/) — ADR 架构决策记录
 - [docs/release.md](docs/release.md) — 签名与发布流程
 - [AGENTS.md](AGENTS.md) — 面向 AI 编码 Agent 的开发约定
