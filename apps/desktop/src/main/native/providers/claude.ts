@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { WebProviderInfo } from '@teskra/contracts'
 import type { ManagedPipe } from '../../process/managed-pipe'
 import {
   approve,
@@ -9,9 +10,12 @@ import {
   MAX_PENDING,
   object,
   openPipe,
+  PROBE_TIMEOUT_MS,
+  ProviderModelError,
   ProviderTurnError,
 } from './common'
 import { ProviderHandshakeError, supportsHandshake } from './compatibility'
+import { claudeLogin, visibleModels } from './diagnostics'
 import type { NativeProvider, NativeProviderInput } from './index'
 
 type Outcome = 'completed' | 'interrupted'
@@ -50,7 +54,12 @@ function failedResult(frame: Record<string, unknown>, sessionId: string, turnId:
   return ProviderTurnError.fromHttpStatus(frame['api_error_status'])
 }
 
-export async function openClaude(input: NativeProviderInput): Promise<NativeProvider> {
+export function openClaude(input: NativeProviderInput): Promise<NativeProvider>
+export function openClaude(input: NativeProviderInput, probe: true): Promise<WebProviderInfo>
+export async function openClaude(
+  input: NativeProviderInput,
+  probe = false,
+): Promise<NativeProvider | WebProviderInfo> {
   // Keep the optional server dependency out of the desktop preload and renderer.
   const { query } = await import('@anthropic-ai/claude-agent-sdk')
   const prompt = new PassThrough({ objectMode: true, highWaterMark: MAX_PENDING })
@@ -80,14 +89,18 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
         cwd: input.cwd,
         env: { ...input.env },
         pathToClaudeCodeExecutable: input.command,
-        ...(input.providerSessionId ? { resume: sessionId } : { sessionId }),
+        ...(probe
+          ? { persistSession: false }
+          : input.providerSessionId
+            ? { resume: sessionId }
+            : { sessionId }),
         extraArgs: { print: null, 'replay-user-messages': null },
         permissionMode: 'default',
         settingSources: [],
         settingsDelivery: 'initialize',
         strictMcpConfig: true,
         mcpServers: {},
-        tools: ['Read', 'Glob', 'Grep', 'Write', 'Edit'],
+        tools: probe ? [] : ['Read', 'Glob', 'Grep', 'Write', 'Edit'],
         settings: {
           permissions: {
             ask: ['Write', 'Edit'],
@@ -102,6 +115,7 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
             pipe ||
             closed ||
             options.command !== input.command ||
+            (probe && !options.args.includes('--no-session-persistence')) ||
             !options.args.includes('--input-format')
           )
             throw new ProviderHandshakeError('Unsupported Claude invocation')
@@ -145,7 +159,7 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
         },
       },
     }))
-    const init = await bounded(q.initializationResult())
+    const init = await bounded(q.initializationResult(), probe ? PROBE_TIMEOUT_MS : undefined)
     if (
       !pipe ||
       closed ||
@@ -153,6 +167,21 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
       !supportsHandshake('claude', init.claude_code_version)
     )
       throw new ProviderHandshakeError('Unsupported Claude SDK or CLI')
+    if (probe) {
+      const login = claudeLogin(init.account)
+      const models = visibleModels('claude', init.models)
+      await close()
+      return { login, models }
+    }
+    if (input.model !== undefined) {
+      const models = visibleModels('claude', init.models)
+      if (!models.some((entry) => entry.id === input.model)) throw new ProviderModelError()
+      // Streaming SDK control requests are acknowledged before any user prompt.
+      // Apply on resume too, since a CLI alias may have changed its target.
+      await bounded(q.setModel(input.model)).catch(() => {
+        throw new ProviderModelError()
+      })
+    }
     const consume = async () => {
       for await (const message of q) {
         if (closed) break
@@ -276,7 +305,7 @@ export async function openClaude(input: NativeProviderInput): Promise<NativeProv
     }
   } catch (error) {
     await close()
-    if (error instanceof ProviderHandshakeError) throw error
+    if (error instanceof ProviderHandshakeError || error instanceof ProviderModelError) throw error
     throw new Error('Claude session unavailable', { cause: error })
   }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
+import type { WebProviderInfo } from '@teskra/contracts'
 import { resolveRuntimePath } from '../../workspace/runtime'
 import {
   approve,
@@ -8,9 +9,12 @@ import {
   MAX_PENDING,
   object,
   openPipe,
+  PROBE_TIMEOUT_MS,
+  ProviderModelError,
   ProviderTurnError,
 } from './common'
 import { ProviderHandshakeError, supportsHandshake } from './compatibility'
+import { codexLogin, visibleModels } from './diagnostics'
 import type { NativeProvider, NativeProviderInput } from './index'
 
 type RpcId = string | number
@@ -53,7 +57,12 @@ function isId(id: unknown): id is RpcId {
   )
 }
 
-export async function openCodex(input: NativeProviderInput): Promise<NativeProvider> {
+export function openCodex(input: NativeProviderInput): Promise<NativeProvider>
+export function openCodex(input: NativeProviderInput, probe: true): Promise<WebProviderInfo>
+export async function openCodex(
+  input: NativeProviderInput,
+  probe = false,
+): Promise<NativeProvider | WebProviderInfo> {
   const pipe = openPipe(input, ['app-server', '--listen', 'stdio://'])
   const pending = new Map<number, ReturnType<typeof deferred<JsonObject>>>()
   const approvals = new Map<RpcId, AbortController>()
@@ -107,10 +116,26 @@ export async function openCodex(input: NativeProviderInput): Promise<NativeProvi
     pending.set(id, reply)
     try {
       send({ method, id, params })
-      return await bounded(reply.promise)
+      return await bounded(reply.promise, probe ? PROBE_TIMEOUT_MS : undefined)
     } finally {
       pending.delete(id)
     }
+  }
+
+  async function readModels() {
+    const rows: unknown[] = []
+    let cursor: string | undefined
+    for (let page = 0; page < 4 && !closed; page++) {
+      const result = await call('model/list', { includeHidden: false, limit: 128, cursor })
+      const data = result['data']
+      if (!Array.isArray(data)) break
+      const pageRows: unknown[] = data.slice(0, 128)
+      rows.push(...pageRows)
+      const next = result['nextCursor']
+      if (!next || typeof next !== 'string' || next.length > 4096 || next === cursor) break
+      cursor = next
+    }
+    return visibleModels('codex', rows)
   }
 
   async function request(method: string, id: RpcId, params: JsonObject) {
@@ -227,14 +252,32 @@ export async function openCodex(input: NativeProviderInput): Promise<NativeProvi
     )
       throw new ProviderHandshakeError('Unsupported Codex protocol or CLI home')
     send({ method: 'initialized' })
+    if (probe) {
+      const [login, models] = await Promise.all([
+        call('account/read', { refreshToken: false })
+          .then(codexLogin)
+          .catch(() => 'unknown' as const),
+        bounded(readModels(), PROBE_TIMEOUT_MS).catch(() => []),
+      ])
+      if (closed) throw new Error('Codex connection closed during probe')
+      await close()
+      return { login, models }
+    }
+    const model = input.model
+    if (model !== undefined) {
+      const models = await bounded(readModels(), PROBE_TIMEOUT_MS).catch(() => [])
+      if (!models.some((entry) => entry.id === model)) throw new ProviderModelError()
+    }
     const resume = input.providerSessionId
     const started = await call(resume ? 'thread/resume' : 'thread/start', {
       ...(resume ? { threadId: resume, excludeTurns: true } : {}),
+      ...(model !== undefined ? { model } : {}),
       cwd: input.cwd,
       sandbox: 'read-only',
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
     })
+    if (model !== undefined && started['model'] !== model) throw new ProviderModelError()
     const sandbox = object(started['sandbox'])
     const thread = object(started['thread'])
     const id = thread['id']

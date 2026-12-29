@@ -9,6 +9,17 @@ const epoch = z.int().positive()
 const after = z.int().nonnegative()
 const path = z.string().max(IPC_PATH_MAX)
 const message = text.refine((t) => t.trim().length > 0)
+export const webModelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/+[\]-]{0,127}$/)
+export interface WebProviderInfo {
+  connected?: boolean
+  login: 'authenticated' | 'unauthenticated' | 'unknown'
+  models: { id: string; name: string }[]
+}
+const selection = {
+  workspaceId: id,
+  agentType: id,
+  accountProfileId: id.optional(),
+}
 export const webRequests = {
   mailTasks: z.strictObject({ workspaceId: id }),
   mailList: z.strictObject({ workspaceId: id }),
@@ -18,13 +29,14 @@ export const webRequests = {
   pair: z.strictObject({ code: id }),
   state: z.strictObject({}),
   detectAgents: z.strictObject({}),
+  inspectAgent: z.strictObject({ ...selection, refresh: z.boolean().optional() }),
+  setDefaultAgent: z.strictObject({ agentType: id.nullable() }),
   logout: z.strictObject({}),
   create: z.strictObject({
-    workspaceId: id,
-    agentType: id,
+    ...selection,
     title: message,
     operationId: id,
-    accountProfileId: id.optional(),
+    model: webModelIdSchema.optional(),
   }),
   read: z.strictObject({ ...session, after }),
   command: z.strictObject({
@@ -72,10 +84,18 @@ export interface WebSnapshot {
   version: 1
   role: WebRole
   credentialAvailable: boolean
+  defaultAgent: string | null
+  toolRevision: number
   workspaces: { id: string; name: string }[]
   agents: { agentType: string; name: string; canSteer: boolean }[]
   agentChecks: WebAgentCheck[]
-  profiles: { id: string; name: string; agentType: string }[]
+  profiles: {
+    id: string
+    name: string
+    agentType: string
+    isDefault: boolean
+    available: boolean
+  }[]
   sessions: NativeSession[]
 }
 interface Responses {
@@ -87,6 +107,8 @@ interface Responses {
   pair: WebSnapshot
   state: WebSnapshot
   detectAgents: void
+  inspectAgent: WebProviderInfo
+  setDefaultAgent: void
   logout: void
   create: NativeSession
   read: NativePage

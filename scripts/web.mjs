@@ -9,6 +9,23 @@ const usage =
   'npm run web -- --workspace <git-root> [--trust] [--agent-path <id>=<absolute-path> ...] [--origin https://host:port --bind address --cert cert.pem --key key.pem]'
 class SetupError extends Error {}
 
+function validAgentId(id) {
+  return (
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) &&
+    !Object.hasOwn(Object.prototype, id) &&
+    id !== 'prototype'
+  )
+}
+
+function validAgentPath(path) {
+  return (
+    !/[\p{Cc}\u2028\u2029]/u.test(path) &&
+    isAbsolute(path) &&
+    // A single leading slash on Windows depends on the current drive.
+    (sep !== '\\' || parsePath(path).root.length > 1)
+  )
+}
+
 function parseAgentPaths(entries) {
   if (!entries) return undefined
   const paths = Object.create(null)
@@ -16,16 +33,7 @@ function parseAgentPaths(entries) {
     const split = entry.indexOf('=')
     const id = entry.slice(0, split)
     const path = entry.slice(split + 1)
-    if (
-      split < 1 ||
-      !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ||
-      Object.hasOwn(Object.prototype, id) ||
-      id === 'prototype' ||
-      /[\p{Cc}\u2028\u2029]/u.test(entry) ||
-      !isAbsolute(path) ||
-      // A single leading slash on Windows depends on the current drive.
-      (sep === '\\' && parsePath(path).root.length === 1)
-    ) {
+    if (split < 1 || !validAgentId(id) || !validAgentPath(path)) {
       throw new SetupError(
         '请用 --agent-path 工具ID=可执行文件绝对路径 指定 CLI，含空格时用引号包住整个参数值。',
       )
@@ -34,6 +42,46 @@ function parseAgentPaths(entries) {
     paths[id] = path
   }
   return paths
+}
+
+const pathUsage = 'path <工具ID> <可执行文件绝对路径> | path <工具ID> --clear'
+
+// Local stdin only. Do not log the command, raw CLI output or host exceptions.
+export async function runToolCommand(line, app, agentPaths, output = console) {
+  if (!Array.isArray(app.agentChecks)) {
+    return output.error('当前宿主尚不支持工具命令，请运行 npm run build:web 并重启服务。')
+  }
+  if (line === 'tools') {
+    output.table(
+      app.agentChecks.map(({ agentType, name, status, version, overridden }) => ({
+        工具ID: agentType,
+        名称: name,
+        状态: status,
+        版本: version ?? '—',
+        路径: overridden ? '手动指定' : '自动检测',
+      })),
+    )
+    return
+  }
+  const match = /^path +(\S+) +(.+)$/u.exec(line)
+  if (!match || !validAgentId(match[1])) return output.error(pathUsage)
+  const [, id, value] = match
+  if (agentPaths && Object.hasOwn(agentPaths, id)) {
+    return output.error('该工具由启动参数指定。请去掉对应的 --agent-path 并重启服务后再修改。')
+  }
+  if (!app.agentChecks.some((check) => check.agentType === id)) {
+    return output.error('未注册该工具，请用 tools 查看工具 ID。')
+  }
+  const path = value === '--clear' ? null : value.replace(/^(["'])(.*)\1$/u, '$2')
+  if (path !== null && !validAgentPath(path)) return output.error(pathUsage)
+  try {
+    await app.setAgentPath(id, path)
+  } catch {
+    return output.error('更新失败，请检查工具路径和执行权限，用 tools 查看检测结果。')
+  }
+  output.log(
+    path === null ? '已恢复自动检测，网页会自动刷新。' : '已更新工具路径，网页会自动刷新。',
+  )
 }
 
 export function parseWebArgs(args, version = process.versions.node) {
@@ -148,6 +196,7 @@ async function main() {
     'Web 凭据库不可用，AI 工具使用主机上的 CLI 登录状态。控制设备可以访问终端，仅向可信设备提供配对码。',
   )
   console.log('可用命令 pair read | pair control | devices | revoke <id> | quit')
+  console.log('AI 工具命令 tools | ' + pathUsage)
   issue('control')
   let stopping = false
   async function stop() {
@@ -156,19 +205,23 @@ async function main() {
     input.close()
     await app.close()
   }
-  input.on('line', (line) => {
+  process.once('SIGINT', () => void stop())
+  process.once('SIGTERM', () => void stop())
+  // A tools or quit command must not overtake an in-progress path update.
+  for await (const line of input) {
+    if (stopping) break
     const [cmd, arg] = line.trim().split(/\s+/)
     try {
       if (cmd === 'pair' && (arg === 'read' || arg === 'control')) issue(arg)
       else if (cmd === 'devices') console.table(app.devices())
       else if (cmd === 'revoke' && arg) app.revoke(arg)
-      else if (cmd === 'quit') void stop()
+      else if (cmd === 'tools' || cmd === 'path')
+        await runToolCommand(line.replace(/^ +| +$/gu, ''), app, values.agentPaths)
+      else if (cmd === 'quit') await stop()
     } catch {
       console.error('主机命令失败。')
     }
-  })
-  process.once('SIGINT', () => void stop())
-  process.once('SIGTERM', () => void stop())
+  }
 }
 
 // Do not print arbitrary argv, URLs, certificate paths, or dependency errors.

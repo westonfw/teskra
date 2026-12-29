@@ -6,7 +6,8 @@ import { requireWeb, unwrap, WebFault, failure } from '../web/common'
 import { turnApprovals } from './approvals'
 import { openNativeProvider, type NativeProvider } from './providers'
 import { ProviderHandshakeError } from './providers/compatibility'
-import { ProviderTurnError } from './providers/common'
+import { ProviderModelError, ProviderTurnError } from './providers/common'
+import { createAgentInspector } from './inspector'
 import { bindAccount, checkGuard, fingerprint, hasCapacity, type AgentTarget } from './resources'
 import { createSessionStore } from './session-store'
 
@@ -32,7 +33,9 @@ export function createNativeController(
   agents: () => readonly AgentTarget[],
   wake: () => void,
   open = openNativeProvider,
+  probe?: typeof import('./providers').probeNativeProvider,
 ) {
+  const inspect = createAgentInspector(services.processManager, probe)
   const store = createSessionStore(services.db)
   store.recover()
   const jobs = new Map<string, Promise<void>>()
@@ -198,6 +201,7 @@ export function createNativeController(
         cwd: checkout.path,
         env: bound.env,
         protocol: agent.protocol,
+        model: s.model,
         command: agent.command,
         args: agent.args,
         providerSessionId: s.providerSessionId,
@@ -229,6 +233,7 @@ export function createNativeController(
       if (connected && store.get(id).providerSessionId === provider.providerSessionId)
         status = result
     } catch (error) {
+      if (error instanceof ProviderModelError) failureLabel = error.message
       if (error instanceof ProviderHandshakeError)
         failureLabel = '工具握手失败，无法确认协议、账号目录或权限设置。请重新检测并检查 CLI 配置。'
       if (error instanceof ProviderTurnError) {
@@ -279,11 +284,21 @@ export function createNativeController(
         .digest('hex')
         .slice(0, 32)
     const root = workspace(workspaceId)
-    const account = await bindAccount(services, root, target(agentType), input.accountProfileId)
+    const agent = target(agentType)
+    const account = await bindAccount(services, root, agent, input.accountProfileId)
     authorize()
     async function start() {
       const old = store.list(workspaceId).find((s) => s.id === id)
       if (old) return old
+      if (input.model) {
+        const info = await inspect(agent, account)
+        authorize()
+        requireWeb(
+          info.login !== 'unauthenticated' && info.models.some((m) => m.id === input.model),
+          '当前账号无法使用所选模型，请重新检测后再选择。',
+        )
+      }
+      requireWeb(target(agentType) === agent, '工具配置已变化，请核对后重试。')
       let checkout = unwrap(services.repositories.worktrees.getByRunId(id))
       if (!checkout) {
         const created = await runtime.worktree.create({
@@ -307,6 +322,7 @@ export function createNativeController(
         worktreeId: checkout.id,
         title: title.slice(0, 160),
         accountProfileId: account.profile?.id,
+        ...(input.model && { model: input.model }),
       })
     }
     const pending = creating.get(id) ?? start()
@@ -315,7 +331,9 @@ export function createNativeController(
       const s = await pending
       authorize()
       verify(id, account.identity)
-      requireWeb(s.agentType === agentType && s.title === title.slice(0, 160))
+      requireWeb(
+        s.agentType === agentType && s.title === title.slice(0, 160) && s.model === input.model,
+      )
       store.enqueue(id, s.epoch, operationId, title)
       wake()
       schedule()
@@ -385,6 +403,20 @@ export function createNativeController(
     }
   }
   return {
+    async inspectAgent(input: WebApi['inspectAgent']['request'], authorize: () => void) {
+      const agent = target(input.agentType)
+      const account = await bindAccount(
+        services,
+        workspace(input.workspaceId),
+        agent,
+        input.accountProfileId,
+      )
+      authorize()
+      const info = await inspect(agent, account, input.refresh)
+      authorize()
+      requireWeb(target(input.agentType) === agent, '工具配置已变化，请重新检测。')
+      return info
+    },
     create,
     command,
     list,

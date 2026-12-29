@@ -4,8 +4,16 @@ import { redactSecrets } from '../../redact'
 import type { NativeProviderInput } from './index'
 
 export const MAX_PENDING = 16
+export const PROBE_TIMEOUT_MS = 8_000
 const CONTROL_TIMEOUT_MS = 20_000
 const APPROVAL_TIMEOUT_MS = 120_000
+
+export class ProviderModelError extends Error {
+  constructor() {
+    super('工具无法确认所选模型。请重新检测可用模型，或新建会话使用默认模型。')
+    this.name = 'ProviderModelError'
+  }
+}
 
 const turnFailureMessages = {
   authentication: '本轮失败，AI 工具认证未通过。请在执行主机检查登录状态和账号配置。',

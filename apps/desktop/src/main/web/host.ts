@@ -1,4 +1,4 @@
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { once } from 'node:events'
 import {
@@ -14,7 +14,7 @@ import { createTeskraPaths } from '../paths'
 import { isRuntimeCompatible } from '../agents/accounts/account-profile-runtime-resolver'
 import { createNativeController, publicSession } from '../native/controller'
 import { discoverAgents, type AgentTarget } from '../native/resources'
-import type { openNativeProvider } from '../native/providers'
+import type { openNativeProvider, probeNativeProvider } from '../native/providers'
 import { createMailbox } from '../native/mailbox'
 import { createWebReview } from './review'
 import { createWebTerminals } from './terminal'
@@ -31,7 +31,11 @@ interface HostOptions {
   home?: string
   agentPaths?: Readonly<Record<string, string>>
   // Only in-process test runners may inject providers. Never accepted by the CLI/HTTP.
-  testProvider?: { agent: AgentTarget; open: typeof openNativeProvider }
+  testProvider?: {
+    agent: AgentTarget
+    open: typeof openNativeProvider
+    probe?: typeof probeNativeProvider
+  }
 }
 
 export async function startWebHost(options: HostOptions) {
@@ -148,7 +152,8 @@ export async function startWebHost(options: HostOptions) {
       }
     }
     let catalog = await scan()
-    let scanning: ReturnType<typeof scan> | undefined
+    let toolRevision = 0
+    let scanning: Promise<void> | undefined
     const wake = () => http?.wake()
     const sessions = (controller = createNativeController(
       services,
@@ -157,15 +162,63 @@ export async function startWebHost(options: HostOptions) {
       () => catalog.targets,
       wake,
       options.testProvider?.open,
+      options.testProvider
+        ? (options.testProvider.probe ?? (() => Promise.resolve({ login: 'unknown', models: [] })))
+        : undefined,
     ))
     const tty = (terminals = createWebTerminals(services, sessions))
     const review = createWebReview(runtime, services)
     const inbox = (mailbox = createMailbox(services.db, runtime, services.autoCommit))
+    function rescan() {
+      requireWeb(!closed)
+      scanning ??= scan(true)
+        .then((next) => {
+          requireWeb(!closed)
+          catalog = next
+          toolRevision++
+          sessions.schedule()
+          wake()
+        })
+        .finally(() => {
+          scanning = undefined
+        })
+      return scanning
+    }
+
+    // Invoked by the trusted launch console only. HTTP cannot supply executable paths.
+    async function setAgentPath(agentId: string, path: string | null) {
+      const definition = services.registry.get(agentId)
+      requireWeb(!closed && definition && !hostAgentPaths.has(agentId))
+      if (path !== null) {
+        requireWeb(isAbsolute(path) && !/[\r\n\0]/u.test(path) && (await stat(path)).isFile())
+        // Leave the previous setting intact if the proposed launcher cannot even report its version.
+        const version = unwrap(
+          await services.commands.run({
+            command: path,
+            args: [
+              ...(definition.executable.defaultArgs ?? []),
+              ...definition.detection.versionArgs,
+            ],
+            runtime: local,
+            timeoutMs: 5000,
+          }),
+        )
+        requireWeb(version.exitCode === 0)
+      }
+      while (scanning) await scanning
+      requireWeb(!closed)
+      const request = { agentId, runtime: roots[0]!.runtime }
+      unwrap(services.agentDetector.setExecutableOverride({ ...request, path }))
+      await rescan()
+    }
     async function snapshot(role: WebRole): Promise<WebSnapshot> {
       const accounts = unwrap(await services.accountProfileManager.list())
+      const config = unwrap(services.config.resolve()).config.agents
       return {
         version: 1,
         role,
+        toolRevision,
+        defaultAgent: config.defaultAgent,
         credentialAvailable: services.credentialAvailable,
         workspaces: roots.map(({ id, name }) => ({ id, name })),
         agents: catalog.targets.map(({ agentType, name, canSteer }) => ({
@@ -178,10 +231,16 @@ export async function startWebHost(options: HostOptions) {
           .filter(
             (p) =>
               p.enabled &&
-              catalog.targets.some((a) => a.agentType === p.agentId) &&
+              catalog.checks.some((a) => a.agentType === p.agentId) &&
               roots.some((w) => isRuntimeCompatible(p, w.runtime)),
           )
-          .map((p) => ({ id: p.id, name: p.name, agentType: p.agentId })),
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            agentType: p.agentId,
+            isDefault: config.defaultAccountProfiles[p.agentId] === p.id,
+            available: p.status === 'ready' || p.status === 'unknown',
+          })),
         sessions: sessions.list().map(publicSession),
       }
     }
@@ -204,14 +263,21 @@ export async function startWebHost(options: HostOptions) {
           return snapshot(device.role)
         case 'detectAgents': {
           authorize()
-          // One probe per registered tool, even if several devices refresh together.
-          scanning ??= scan(true).finally(() => {
-            scanning = undefined
-          })
-          const next = await scanning
+          await rescan()
           authorize()
-          catalog = next
-          sessions.schedule()
+          return
+        }
+        case 'inspectAgent':
+          authorize()
+          return sessions.inspectAgent(webRequests.inspectAgent.parse(body), authorize)
+        case 'setDefaultAgent': {
+          authorize()
+          const { agentType } = webRequests.setDefaultAgent.parse(body)
+          requireWeb(
+            agentType === null || catalog.targets.some((a) => a.agentType === agentType),
+            '只能将可用于原生对话的工具设为默认。',
+          )
+          unwrap(services.config.updateGlobal({ agents: { defaultAgent: agentType } }))
           wake()
           return
         }
@@ -323,6 +389,16 @@ export async function startWebHost(options: HostOptions) {
       devices: http.devices,
       pair: http.pair,
       revoke: http.revoke,
+      get agentChecks() {
+        return catalog.checks
+      },
+      setAgentPath(id: string, path: string | null) {
+        const pending = setAgentPath(id, path)
+        requests.add(pending)
+        const cleanup = () => requests.delete(pending)
+        void pending.then(cleanup, cleanup)
+        return pending
+      },
       get agents() {
         return catalog.targets.map((a) => a.name)
       },

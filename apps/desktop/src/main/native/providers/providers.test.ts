@@ -5,9 +5,10 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { createEventBus } from '../../events/event-bus'
 import { createProcessManager } from '../../process/process-manager'
 import { createWorkspaceRuntime } from '../../workspace/runtime'
-import { approve, deferred, ProviderTurnError } from './common'
+import { approve, deferred, ProviderModelError, ProviderTurnError } from './common'
 import { checkCliVersion, ProviderHandshakeError } from './compatibility'
-import { openNativeProvider, type NativeProviderInput } from './index'
+import { claudeLogin, codexLogin, visibleModels } from './diagnostics'
+import { openNativeProvider, probeNativeProvider, type NativeProviderInput } from './index'
 
 // Deterministic test CLIs. No model, authentication or external process outside ProcessManager.
 const codex = String.raw`
@@ -22,9 +23,18 @@ require('node:readline').createInterface({input:source}).on('line',line=>{
  switch(method){
  case 'initialize':
    return reply({userAgent:'teskra/'+(process.env.FIXTURE_VERSION||'0.180.0')+' (fixture)',codexHome:process.env.CODEX_HOME})
+ case 'account/read':
+   if(params.refreshToken!==false)process.exit(7)
+   return reply({requiresOpenaiAuth:true,account:process.env.FIXTURE_OUT?null:{type:'chatgpt',email:'private'}})
+ case 'model/list':
+   if(params.includeHidden!==false)process.exit(7)
+   return reply(params.cursor==='next'?{data:[{model:'chosen',displayName:'Selectable'}]}:{
+     data:[{model:'secret',hidden:true},{model:'bad model'}],nextCursor:'next'
+   })
  case 'thread/resume':
  case 'thread/start':
-   return reply({thread:{id:threadId,status:{type:'idle'}},cwd:params.cwd,sandbox:{type:'readOnly',networkAccess:!!process.env.FIXTURE_BAD_POLICY},approvalPolicy:params.approvalPolicy,approvalsReviewer:params.approvalsReviewer})
+   if(process.env.FIXTURE_PROBE)process.exit(8)
+   return reply({thread:{id:threadId,status:{type:'idle'}},model:process.env.FIXTURE_REJECT_MODEL?'other':params.model,cwd:params.cwd,sandbox:{type:'readOnly',networkAccess:!!process.env.FIXTURE_BAD_POLICY},approvalPolicy:params.approvalPolicy,approvalsReviewer:params.approvalsReviewer})
  case 'turn/start':
    turnId='turn'+(++n)
    reply({turn:{id:turnId,status:'inProgress'}})
@@ -58,15 +68,24 @@ require('node:readline').createInterface({input:source}).on('line',line=>{
 `
 const claude = String.raw`
 const emit=data=>destination.write(JSON.stringify(data)+'\n')
-let session_id,uuid
+let session_id,uuid,selected
 const result=terminal_reason=>emit({type:'result',session_id,subtype:'success',is_error:false,user_message_uuid:uuid,terminal_reason})
 require('node:readline').createInterface({input:source}).on('line',line=>{
  const m=JSON.parse(line)
  if(m.type==='control_request'){
-   emit({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{claude_code_version:process.env.FIXTURE_VERSION||'2.1.358',settings_applied:!!m.request.settings&&!process.env.FIXTURE_BAD_POLICY,commands:[],models:[],still_queued:[]}}})
+   if(process.env.FIXTURE_PROBE&&(!process.argv.includes('--no-session-persistence')||process.argv.includes('--resume')||process.argv.includes('--session-id')))process.exit(8)
+   if(m.request.subtype==='set_model'){
+     selected=m.request.model
+     if(process.env.FIXTURE_REJECT_MODEL)
+       return emit({type:'control_response',response:{request_id:m.request_id,subtype:'error',error:'private'}})
+   }
+   const models=[{value:'alias',resolvedModel:'chosen',displayName:'Selectable',description:'private'},{value:'chosen'},{value:'bad model'}]
+   const account=process.env.FIXTURE_OUT?{apiProvider:'firstParty',tokenSource:'none'}:{email:'private'}
+   emit({type:'control_response',response:{request_id:m.request_id,subtype:'success',response:{claude_code_version:process.env.FIXTURE_VERSION||'2.1.358',settings_applied:!!m.request.settings&&!process.env.FIXTURE_BAD_POLICY,commands:[],models,account,still_queued:[]}}})
    if(m.request.subtype==='interrupt')result('aborted_streaming')
  }
  if(m.type==='user'){
+   if(process.env.FIXTURE_PROBE||selected!==process.env.FIXTURE_MODEL)process.exit(8)
    uuid=m.uuid;session_id=m.session_id
    emit({type:'command_lifecycle',command_uuid:uuid,state:'started',session_id})
    if(process.env.FIXTURE_FAILURE){
@@ -128,6 +147,27 @@ function setup(protocol: NativeProviderInput['protocol']) {
 }
 
 describe('native CLI discovery', () => {
+  it('leaves missing or externally managed credentials unknown', () => {
+    expect(codexLogin({ account: null, requiresOpenaiAuth: false })).toBe('unknown')
+    expect(codexLogin({ requiresOpenaiAuth: true })).toBe('unknown')
+    expect(codexLogin({ account: { type: 'gcp' } })).toBe('unknown')
+    expect(claudeLogin()).toBe('unknown')
+    expect(claudeLogin({ apiProvider: 'firstParty' })).toBe('unknown')
+    expect(claudeLogin({ apiProvider: 'bedrock', tokenSource: 'none' })).toBe('unknown')
+  })
+
+  it('filters malformed and secret metadata and bounds large provider lists', () => {
+    const models = visibleModels('claude', [
+      null,
+      { value: 'sk-' + 'placeholder' },
+      { value: '--flag' },
+      { value: 'choice[1m]', displayName: 'private@example.test' },
+      ...Array.from({ length: 200 }, (_, i) => ({ value: 'model-' + String(i) })),
+    ])
+    expect(models).toHaveLength(128)
+    expect(models[0]).toEqual({ id: 'choice[1m]', name: 'choice[1m]' })
+    expect(visibleModels('codex', {})).toEqual([])
+  })
   it.each([
     ['codex', 'codex-cli 0.179.999', '0.179.999', false],
     ['codex', 'codex-cli 0.180.0', '0.180.0', true],
@@ -163,6 +203,64 @@ describe('native CLI discovery', () => {
 })
 
 describe.each(['codex', 'claude'] as const)('%s session over a ProcessManager pipe', (protocol) => {
+  it.each([true, false])(
+    'probes the account and usable models without a turn (logged in: %s)',
+    async (authenticated) => {
+      const input = setup(protocol)
+      const env = { ...input.env, FIXTURE_PROBE: '1', FIXTURE_OUT: authenticated ? '' : '1' }
+      const result = await probeNativeProvider({
+        ...input,
+        env,
+        model: 'never',
+        providerSessionId: 'never',
+      })
+      expect(result).toEqual({
+        login: authenticated ? 'authenticated' : 'unauthenticated',
+        models: [{ id: 'chosen', name: 'Selectable' }],
+      })
+      expect(input.onApproval).not.toHaveBeenCalled()
+      expect(input.onDelta).not.toHaveBeenCalled()
+      expect(input.onDisconnect).not.toHaveBeenCalled()
+      expect(input.processes.list()).toEqual([])
+    },
+  )
+  it('leaves login unknown on failed initialization and stops its child', async () => {
+    const input = setup(protocol)
+    const env = { ...input.env, FIXTURE_VERSION: 'unknown' }
+    expect(await probeNativeProvider({ ...input, env })).toEqual({
+      connected: false,
+      login: 'unknown',
+      models: [],
+    })
+    expect(input.processes.list()).toEqual([])
+  })
+  it('selects the requested model for new and resumed sessions', async () => {
+    const input = setup(protocol)
+    const env = { ...input.env, FIXTURE_MODEL: 'chosen' }
+    const first = await openNativeProvider({ ...input, env, model: 'chosen' })
+    expect(await first.run('next', vi.fn())).toBe('completed')
+    await first.close()
+    const resumed = await openNativeProvider({
+      ...input,
+      env,
+      model: 'chosen',
+      providerSessionId: first.providerSessionId,
+    })
+    expect(await resumed.run('next', vi.fn())).toBe('completed')
+    await resumed.close()
+  })
+  it('rejects unavailable or unconfirmed model selections before sending a prompt', async () => {
+    const input = setup(protocol)
+    await expect(openNativeProvider({ ...input, model: 'missing' })).rejects.toThrow(
+      ProviderModelError,
+    )
+    const env = { ...input.env, FIXTURE_REJECT_MODEL: '1' }
+    await expect(openNativeProvider({ ...input, env, model: 'chosen' })).rejects.toThrow(
+      ProviderModelError,
+    )
+    expect(input.onDelta).not.toHaveBeenCalled()
+    expect(input.processes.list()).toEqual([])
+  })
   it('allows a newer stable child only when it confirms the session policy', async () => {
     const input = setup(protocol)
     const env = { ...input.env, FIXTURE_VERSION: protocol === 'codex' ? '0.181.0' : '2.2.0' }
@@ -306,6 +404,31 @@ it('denies timed out and cancelled approvals', async () => {
 })
 
 // Deliberately opt-in: the standard suite never authenticates against an account.
+if (process.env['TESKRA_LIVE_PROVIDER_TEST'] === '1') {
+  for (const protocol of ['codex', 'claude'] as const) {
+    it(
+      'probes real ' + protocol + ' without a prompt or persistent session',
+      async () => {
+        const fixture = setup(protocol)
+        const definition =
+          protocol === 'codex'
+            ? (await import('../../agents/definitions/codex')).CODEX_AGENT
+            : (await import('../../agents/definitions/claude')).CLAUDE_AGENT
+        const target = { ...fixture, command: definition.executable.command, args: [] }
+        const loggedOut = await probeNativeProvider(target)
+        const current = await probeNativeProvider({ ...target, env: {} })
+        expect(loggedOut.login).toBe('unauthenticated')
+        expect(current.login).toBe('authenticated')
+        expect(current.models.length).toBeGreaterThan(0)
+        expect(fixture.onApproval).not.toHaveBeenCalled()
+        expect(fixture.onDelta).not.toHaveBeenCalled()
+        expect(fixture.processes.list()).toEqual([])
+      },
+      45000,
+    )
+  }
+}
+
 if (process.env['TESKRA_LIVE_QUOTA_TEST'] === '1') {
   for (const protocol of ['codex', 'claude'] as const) {
     it(

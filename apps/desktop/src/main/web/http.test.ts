@@ -177,6 +177,77 @@ describe('Web host boundary', () => {
     expect(host.devices()).toEqual([])
   })
 
+  it('allows only control devices to inspect a provider, change defaults or start a model', async () => {
+    const { send, handle, auth } = await fixture()
+    const reader = await auth('read')
+    const control = await auth('control')
+    handle.mockClear()
+    const selection = { workspaceId: 'ws', agentType: 'agent', accountProfileId: 'profile' }
+    const actions = [
+      ['inspectAgent', { ...selection, refresh: true }],
+      ['setDefaultAgent', { agentType: selection.agentType }],
+      ['setDefaultAgent', { agentType: null }],
+      ['create', { ...selection, operationId: 'op', title: 'task', model: 'vendor/model-1.2' }],
+    ] as const
+    for (const [method, input] of actions) {
+      expect((await send('/api/' + method, input, { cookie: reader.cookie })).status).toBe(403)
+    }
+    expect(handle).not.toHaveBeenCalled()
+    for (const [method, input] of actions) {
+      expect((await send('/api/' + method, input, { cookie: control.cookie })).status).toBe(200)
+    }
+    expect(
+      handle.mock.calls.map(([method, input, device]) => [method, input, device.role]),
+    ).toEqual(actions.map(([method, input]) => [method, input, 'control']))
+  })
+
+  it('rejects host-only paths, commands, extra fields and invalid model IDs before dispatch', async () => {
+    const { send, handle, auth } = await fixture()
+    const { cookie } = await auth()
+    handle.mockClear()
+    const selection = { workspaceId: 'ws', agentType: 'agent' }
+    const create = { ...selection, operationId: 'op', title: 'task' }
+    const path = '/private/tool'
+    expect((await send('/api/setAgentPath', { agentType: 'agent', path }, { cookie })).status).toBe(
+      404,
+    )
+    async function reject(method: string, body: unknown) {
+      const response = await send('/api/' + method, body, { cookie })
+      expect(response.status).toBe(400)
+      expect(JSON.parse(response.data)).toEqual({
+        ok: false,
+        error: { code: 'CAPABILITY_NOT_AVAILABLE', message: expect.any(String), retryable: false },
+      })
+      expect(response.data).not.toContain('private')
+    }
+    for (const extra of [
+      { path },
+      { command: path },
+      { agentPaths: { agent: path } },
+      { extra: true },
+    ]) {
+      await reject('inspectAgent', { ...selection, ...extra })
+      await reject('setDefaultAgent', { agentType: 'agent', ...extra })
+      await reject('create', { ...create, ...extra })
+    }
+    await reject('inspectAgent', { ...selection, refresh: 'true' })
+    await reject('setDefaultAgent', {})
+    for (const model of [
+      '',
+      null,
+      42,
+      path,
+      '--private',
+      'a b',
+      'a\nb',
+      'a;private',
+      'a'.repeat(129),
+    ]) {
+      await reject('create', { ...create, model })
+    }
+    expect(handle).not.toHaveBeenCalled()
+  })
+
   it('streams only invalidations and closes subscriptions on revocation', async () => {
     const { host, open, send, auth } = await fixture()
     const { cookie } = await auth()
