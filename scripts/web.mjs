@@ -97,6 +97,7 @@ export function parseWebArgs(args, version = process.versions.node) {
       key: { type: 'string' },
       trust: { type: 'boolean' },
       help: { type: 'boolean' },
+      rebuild: { type: 'boolean' },
     },
   })
   if (values.help) return values
@@ -161,13 +162,15 @@ async function main() {
   // A fresh checkout can start with just npm run web. Keep repeat startup
   // fast, including machines that only deploy the prebuilt host and page.
   const out = new URL('../apps/desktop/out/', import.meta.url)
-  try {
-    await Promise.all([
-      access(new URL('server/host.mjs', out)),
-      access(new URL('web/web.html', out)),
-    ])
-  } catch {
-    console.log('首次启动，正在构建 Web 工作台…')
+  const built = await Promise.all([
+    access(new URL('server/host.mjs', out)),
+    access(new URL('web/web.html', out)),
+  ]).then(
+    () => true,
+    () => false,
+  )
+  if (values.rebuild || !built) {
+    console.log('正在构建 Web 工作台…')
     await import('./build-web.mjs')
     await import('./build-web-host.mjs')
   }

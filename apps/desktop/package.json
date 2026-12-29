@@ -8,7 +8,7 @@
   "author": "Teskra",
   "main": "./out/main/index.js",
   "scripts": {
-    "postinstall": "install-electron && electron-rebuild",
+    "setup:desktop": "install-electron && electron-rebuild",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",

@@ -74,6 +74,8 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: {
         project: [
+          './apps/desktop/tsconfig.server.json',
+          './apps/desktop/tsconfig.browser.json',
           './apps/desktop/tsconfig.node.json',
           './apps/desktop/tsconfig.web.json',
           './apps/desktop/tsconfig.e2e.json',
